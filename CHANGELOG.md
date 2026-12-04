@@ -1,6 +1,19 @@
 # Release Notes
 
-## [Unreleased](https://github.com/laravel/valet/compare/v4.14.0...main)
+## [Unreleased](https://github.com/laravel/valet/compare/v4.15.0...main)
+
+## [v4.15.0](https://github.com/laravel/valet/compare/v4.14.0...v4.15.0) - 2026-12-04
+
+### What's Changed
+
+* Support PHP 8.6 by [@mpbarlow](https://github.com/mpbarlow) in https://github.com/laravel/valet/pull/1586
+* Add PHP 8.6 to CI matrix by [@mattstauffer](https://github.com/mattstauffer) in https://github.com/laravel/valet/pull/1587
+
+### New Contributors
+
+* [@mpbarlow](https://github.com/mpbarlow) made their first contribution in https://github.com/laravel/valet/pull/1586
+
+**Full Changelog**: https://github.com/laravel/valet/compare/v4.14.0...v4.15.0
 
 ## [v4.14.0](https://github.com/laravel/valet/compare/v4.13.0...v4.14.0) - 2026-11-12
 
