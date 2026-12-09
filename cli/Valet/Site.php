@@ -1030,9 +1030,97 @@ class Site
 
             $this->unsecure($proxyUrl);
             $this->files->unlink($this->nginxPath($proxyUrl));
+            $this->proxyProcessDelete($proxyUrl);
 
             info('Valet will no longer proxy [https://'.$proxyUrl.'].');
         }
+    }
+
+    /**
+     * Keep the given command running with a launchd agent, so the proxied server is always up.
+     *
+     * The agent starts at login and restarts the command if it exits. It is keyed on the first
+     * domain of the proxy and runs with the PATH of the shell that created the proxy.
+     */
+    public function proxyProcessCreate(string $url, string $command, string $directory): void
+    {
+        $tld = $this->config->read()['tld'];
+        $proxyUrl = explode(',', $url)[0];
+
+        if (! ends_with($proxyUrl, '.'.$tld)) {
+            $proxyUrl .= '.'.$tld;
+        }
+
+        $this->proxyProcessDelete($proxyUrl);
+
+        $plistPath = $this->launchAgentsPath('com.laravel.valet.proxy.'.$proxyUrl.'.plist');
+
+        $this->files->ensureDirExists($this->launchAgentsPath(), user());
+
+        $this->files->putAsUser($plistPath, str_replace(
+            ['VALET_PROXY_LABEL', 'VALET_PROXY_DIRECTORY', 'VALET_PROXY_COMMAND', 'VALET_PROXY_PATH', 'VALET_PROXY_LOG'],
+            array_map(fn (string $value) => htmlspecialchars($value, ENT_XML1), [
+                'com.laravel.valet.proxy.'.$proxyUrl,
+                $directory,
+                $command,
+                (string) getenv('PATH'),
+                $this->valetHomePath().'/Log/'.$proxyUrl.'-process.log',
+            ]),
+            $this->files->getStub('proxy.plist')
+        ));
+
+        $this->cli->run('launchctl bootstrap '.$this->launchdUserDomain().' '.escapeshellarg($plistPath));
+
+        info('Valet will keep ['.$command.'] running in ['.$directory.'] for ['.$proxyUrl.'].');
+    }
+
+    /**
+     * Stop the command kept running for the given proxy URL, if there is one.
+     */
+    public function proxyProcessDelete(string $proxyUrl): void
+    {
+        $plistPath = $this->launchAgentsPath('com.laravel.valet.proxy.'.$proxyUrl.'.plist');
+
+        if (! $this->files->exists($plistPath)) {
+            return;
+        }
+
+        $this->cli->run('launchctl bootout '.$this->launchdUserDomain().' '.escapeshellarg($plistPath));
+        $this->files->unlink($plistPath);
+
+        info('Valet stopped the command it kept running for ['.$proxyUrl.'].');
+    }
+
+    /**
+     * Stop every command kept running for a proxy, for uninstall purpose.
+     */
+    public function uninstallProxyProcesses(): void
+    {
+        if (! $this->files->isDir($this->launchAgentsPath())) {
+            return;
+        }
+
+        foreach ($this->files->scandir($this->launchAgentsPath()) as $file) {
+            if (preg_match('/^com\.laravel\.valet\.proxy\.(.+)\.plist$/', $file, $matches)) {
+                $this->proxyProcessDelete($matches[1]);
+            }
+        }
+    }
+
+    /**
+     * Get the launchd domain of the user's login session, which runs their launch agents.
+     */
+    public function launchdUserDomain(): string
+    {
+        return 'gui/'.trim($this->cli->run('id -u '.escapeshellarg(user())));
+    }
+
+    /**
+     * Get the path to the user's launch agents.
+     */
+    public function launchAgentsPath(?string $additionalPath = null): string
+    {
+        return $_SERVER['HOME'].'/Library/LaunchAgents'.($additionalPath ? '/'.$additionalPath : '');
     }
 
     /**

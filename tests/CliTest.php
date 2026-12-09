@@ -500,6 +500,24 @@ class CliTest extends BaseApplicationTestCase
         $tester->assertCommandIsSuccessful();
     }
 
+    public function test_proxy_command_with_command_option()
+    {
+        [$app, $tester] = $this->appAndTester();
+
+        $site = Mockery::mock(RealSite::class);
+        $site->shouldReceive('proxyCreate')->with('my-app', 'http://127.0.0.1:8100', true)->once();
+        $site->shouldReceive('proxyProcessCreate')->with('my-app', 'laravel dev', getcwd())->once();
+
+        $nginx = Mockery::mock(Nginx::class);
+        $nginx->shouldReceive('restart')->once();
+
+        swap(Nginx::class, $nginx);
+        swap(RealSite::class, $site);
+
+        $tester->run(['command' => 'proxy', 'domain' => 'my-app', 'host' => 'http://127.0.0.1:8100', '--secure' => true, '--command' => 'laravel dev']);
+        $tester->assertCommandIsSuccessful();
+    }
+
     public function test_unproxy_command()
     {
         [$app, $tester] = $this->appAndTester();
@@ -1078,6 +1096,7 @@ class CliTest extends BaseApplicationTestCase
         $site->shouldReceive('unsecureAll')->once();
         $site->shouldReceive('removeCa')->once();
         $site->shouldReceive('uninstallLoopback')->once();
+        $site->shouldReceive('uninstallProxyProcesses')->once();
 
         $nginx = Mockery::mock(Nginx::class);
         $nginx->shouldReceive('uninstall')->once();

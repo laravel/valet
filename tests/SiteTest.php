@@ -653,6 +653,91 @@ class SiteTest extends TestCase
         $this->assertEquals([], $site->proxies()->all());
     }
 
+    public function test_add_proxy_process_writes_and_loads_a_launch_agent()
+    {
+        $config = Mockery::mock(Configuration::class);
+        $config->shouldReceive('read')
+            ->andReturn(['tld' => 'test', 'loopback' => VALET_LOOPBACK]);
+
+        $plistPath = __DIR__.'/output/LaunchAgents/com.laravel.valet.proxy.my-app.test.plist';
+
+        $cli = Mockery::mock(CommandLine::class);
+        $cli->shouldReceive('run')->with("id -u '".user()."'")->andReturn("501\n");
+        $cli->shouldReceive('run')->with("launchctl bootstrap gui/501 '".$plistPath."'")->once();
+
+        swap(Configuration::class, $config);
+        swap(CommandLine::class, $cli);
+
+        /** @var FixturesSiteFake $site */
+        $site = resolve(FixturesSiteFake::class);
+
+        $site->useOutput();
+
+        $site->proxyProcessCreate('my-app,api.my-app', 'PORT=8100 npm start && echo "<ready>"', '/Users/me/Sites/my-app');
+
+        $plist = file_get_contents($plistPath);
+
+        $this->assertNotFalse(simplexml_load_string($plist));
+        $this->assertStringContainsString('<string>com.laravel.valet.proxy.my-app.test</string>', $plist);
+        $this->assertStringContainsString('<string>/Users/me/Sites/my-app</string>', $plist);
+        $this->assertStringContainsString('<string>PORT=8100 npm start &amp;&amp; echo "&lt;ready&gt;"</string>', $plist);
+        $this->assertStringContainsString('<string>'.__DIR__.'/output/Log/my-app.test-process.log</string>', $plist);
+    }
+
+    public function test_remove_proxy_stops_its_process()
+    {
+        $config = Mockery::mock(Configuration::class);
+        $config->shouldReceive('read')
+            ->andReturn(['tld' => 'test', 'loopback' => VALET_LOOPBACK]);
+
+        $plistPath = __DIR__.'/output/LaunchAgents/com.laravel.valet.proxy.my-app.test.plist';
+
+        $cli = Mockery::mock(CommandLine::class);
+        $cli->shouldReceive('run')->andReturn('501');
+
+        swap(Configuration::class, $config);
+        swap(CommandLine::class, $cli);
+
+        /** @var FixturesSiteFake $site */
+        $site = resolve(FixturesSiteFake::class);
+
+        $site->useOutput();
+
+        $site->proxyProcessCreate('my-app', 'npm start', '/Users/me/Sites/my-app');
+        $this->assertFileExists($plistPath);
+
+        $site->proxyDelete('my-app');
+
+        $this->assertFileDoesNotExist($plistPath);
+        $cli->shouldHaveReceived('run')->with("launchctl bootout gui/501 '".$plistPath."'")->once();
+    }
+
+    public function test_uninstall_stops_every_proxy_process()
+    {
+        $config = Mockery::mock(Configuration::class);
+        $config->shouldReceive('read')
+            ->andReturn(['tld' => 'test', 'loopback' => VALET_LOOPBACK]);
+
+        $cli = Mockery::mock(CommandLine::class);
+        $cli->shouldReceive('run')->andReturn('501');
+
+        swap(Configuration::class, $config);
+        swap(CommandLine::class, $cli);
+
+        /** @var FixturesSiteFake $site */
+        $site = resolve(FixturesSiteFake::class);
+
+        $site->useOutput();
+
+        $site->proxyProcessCreate('one', 'npm start', '/Users/me/Sites/one');
+        $site->proxyProcessCreate('two', 'cargo run', '/Users/me/Sites/two');
+        touch(__DIR__.'/output/LaunchAgents/com.example.unrelated.plist');
+
+        $site->uninstallProxyProcesses();
+
+        $this->assertSame(['com.example.unrelated.plist'], array_values(array_diff(scandir(__DIR__.'/output/LaunchAgents'), ['.', '..'])));
+    }
+
     public function test_remove_multiple_proxies()
     {
         $config = Mockery::mock(Configuration::class);
@@ -1883,6 +1968,11 @@ class FixturesSiteFake extends Site
      * Use a named fixture (tests/fixtures/[Name]) for this
      * instance of the Site.
      */
+    public function launchAgentsPath(?string $additionalPath = null): string
+    {
+        return $this->valetHomePath().'/LaunchAgents'.($additionalPath ? '/'.$additionalPath : '');
+    }
+
     public function useFixture($fixtureName)
     {
         $this->valetHomePath = __DIR__.'/fixtures/'.$fixtureName;

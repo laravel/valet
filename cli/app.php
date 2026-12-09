@@ -318,11 +318,17 @@ if (is_dir(VALET_HOME_PATH)) {
     /**
      * Create an Nginx proxy config for the specified domain.
      */
-    $app->command('proxy domain host [--secure]', function (OutputInterface $output, $domain, $host, $secure) {
+    $app->command('proxy domain host [--secure] [--command=]', function (OutputInterface $output, $domain, $host, $secure, $command) {
         Site::proxyCreate($domain, $host, $secure);
+
+        if ($command) {
+            Site::proxyProcessCreate($domain, $command, getcwd());
+        }
+
         Nginx::restart();
     })->descriptions('Create an Nginx proxy site for the specified host. Useful for docker, mailhog etc.', [
         '--secure' => 'Create a proxy with a trusted TLS certificate',
+        '--command' => 'Keep this command running in the current directory to serve the host, e.g. "npm start"',
     ]);
 
     /**
@@ -587,6 +593,8 @@ if (is_dir(VALET_HOME_PATH)) {
             DnsMasq::uninstall();
             info('Removing loopback customization...');
             Site::uninstallLoopback();
+            info('Stopping commands kept running for proxies...');
+            Site::uninstallProxyProcesses();
             info('Removing Valet configs and customizations...');
             Configuration::uninstall();
             info('Removing PHP versions and configs...');
