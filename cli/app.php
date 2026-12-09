@@ -201,8 +201,8 @@ if (is_dir(VALET_HOME_PATH)) {
     $app->command('link [name] [--secure] [--isolate]', function ($name, $secure, $isolate) {
         $name = $name ?: basename(getcwd());
 
-        if (Site::isLaravelRustApp(getcwd())) {
-            Site::linkLaravelRust(getcwd(), $name, $secure);
+        if (Site::isLaravelRustOrGoApp(getcwd())) {
+            Site::linkLaravelRustOrGo(getcwd(), $name, $secure);
 
             return Nginx::restart();
         }
@@ -222,7 +222,7 @@ if (is_dir(VALET_HOME_PATH)) {
                 warning('Valet could not determine which PHP version to use for this site.');
             }
         }
-    })->descriptions('Link the current working directory to Valet. A Laravel Rust application is served by keeping "laravel dev" running', [
+    })->descriptions('Link the current working directory to Valet. A Laravel Rust or Go application is served by keeping "laravel dev" running', [
         '--secure' => 'Link the site with a trusted TLS certificate.',
         '--isolate' => 'Isolate the site to the PHP version specified in the current working directory\'s .valetrc file.',
     ]);
@@ -256,7 +256,7 @@ if (is_dir(VALET_HOME_PATH)) {
 
             Nginx::restart();
         }
-    })->descriptions('Remove the specified Valet link, or stop a linked Laravel Rust application');
+    })->descriptions('Remove the specified Valet link, or stop a linked Laravel Rust or Go application');
 
     /**
      * Secure the given domain with a trusted TLS certificate.

@@ -1105,22 +1105,27 @@ class Site
     }
 
     /**
-     * Determine if the given directory holds a Laravel Rust application.
+     * Determine if the given directory holds a Laravel Rust or Laravel Go application.
      *
-     * A Rust crate inside a PHP application, next to its artisan file, leaves it a PHP site.
+     * A Rust crate or Go module inside a PHP application, next to its artisan file, leaves it a PHP site.
      */
-    public function isLaravelRustApp(string $path): bool
+    public function isLaravelRustOrGoApp(string $path): bool
     {
-        return $this->files->exists($path.'/Cargo.toml')
-            && ! $this->files->exists($path.'/artisan')
-            && preg_match('/^\s*laravel-rust\s*=/m', $this->files->get($path.'/Cargo.toml')) === 1;
+        if ($this->files->exists($path.'/artisan')) {
+            return false;
+        }
+
+        return ($this->files->exists($path.'/Cargo.toml')
+                && preg_match('/^\s*laravel-rust\s*=/m', $this->files->get($path.'/Cargo.toml')) === 1)
+            || ($this->files->exists($path.'/go.mod')
+                && preg_match('/^\s*(require\s+)?go\.laravel\.com\s/m', $this->files->get($path.'/go.mod')) === 1);
     }
 
     /**
-     * Serve the Laravel Rust application in the given directory: proxy its domain to a port of
-     * its own and keep "laravel dev" running there, which rebuilds the server when code changes.
+     * Serve the Laravel Rust or Laravel Go application in the given directory: proxy its domain to a
+     * port of its own and keep "laravel dev" running there, which rebuilds the server when code changes.
      */
-    public function linkLaravelRust(string $path, string $name, bool $secure): void
+    public function linkLaravelRustOrGo(string $path, string $name, bool $secure): void
     {
         $port = $this->proxyPort($name);
         $url = ($secure ? 'https' : 'http').'://'.$this->domain($name);

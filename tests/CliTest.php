@@ -228,7 +228,7 @@ class CliTest extends BaseApplicationTestCase
         [$app, $tester] = $this->appAndTester();
 
         $site = Mockery::mock(RealSite::class);
-        $site->shouldReceive('isLaravelRustApp')->andReturn(false);
+        $site->shouldReceive('isLaravelRustOrGoApp')->andReturn(false);
         $site->shouldReceive('link')->with(getcwd(), basename(getcwd()))->once();
         swap(RealSite::class, $site);
 
@@ -241,7 +241,7 @@ class CliTest extends BaseApplicationTestCase
         [$app, $tester] = $this->appAndTester();
 
         $site = Mockery::mock(RealSite::class);
-        $site->shouldReceive('isLaravelRustApp')->andReturn(false);
+        $site->shouldReceive('isLaravelRustOrGoApp')->andReturn(false);
         $site->shouldReceive('link')->once();
         $site->shouldReceive('domain')->andReturn('mysite.test');
         $site->shouldReceive('secure')->once();
@@ -296,7 +296,7 @@ class CliTest extends BaseApplicationTestCase
         $brewMock->shouldReceive('installed')->with($fullPhpVersion);
         $brewMock->shouldReceive('determineAliasedVersion')->with($fullPhpVersion)->andReturn($fullPhpVersion);
 
-        $siteMock->shouldReceive('isLaravelRustApp')->andReturn(false);
+        $siteMock->shouldReceive('isLaravelRustOrGoApp')->andReturn(false);
         $siteMock->shouldReceive('link')->with($cwd, $name)->once();
         $siteMock->shouldReceive('getSiteUrl')->with($name)->andReturn($host);
         $siteMock->shouldReceive('phpRcVersion')->with($name, $cwd)->andReturn($phpRcVersion);
@@ -322,13 +322,13 @@ class CliTest extends BaseApplicationTestCase
         $this->assertStringContainsString('is now using '.$fullPhpVersion, $tester->getDisplay());
     }
 
-    public function test_link_command_serves_a_laravel_rust_app()
+    public function test_link_command_serves_a_laravel_rust_or_go_app()
     {
         [$app, $tester] = $this->appAndTester();
 
         $site = Mockery::mock(RealSite::class);
-        $site->shouldReceive('isLaravelRustApp')->with(getcwd())->andReturn(true);
-        $site->shouldReceive('linkLaravelRust')->with(getcwd(), 'my-app', true)->once();
+        $site->shouldReceive('isLaravelRustOrGoApp')->with(getcwd())->andReturn(true);
+        $site->shouldReceive('linkLaravelRustOrGo')->with(getcwd(), 'my-app', true)->once();
         $site->shouldNotReceive('link');
         swap(RealSite::class, $site);
 

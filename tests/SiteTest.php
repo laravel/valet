@@ -738,14 +738,14 @@ class SiteTest extends TestCase
         $this->assertSame(['com.example.unrelated.plist'], array_values(array_diff(scandir(__DIR__.'/output/LaunchAgents'), ['.', '..'])));
     }
 
-    public function test_detects_laravel_rust_apps()
+    public function test_detects_laravel_rust_and_go_apps()
     {
         /** @var FixturesSiteFake $site */
         $site = resolve(FixturesSiteFake::class);
 
-        $app = function (string $name, string $cargoToml, bool $withArtisan = false): string {
+        $app = function (string $name, string $manifest, bool $withArtisan = false, string $file = 'Cargo.toml'): string {
             mkdir($path = __DIR__.'/output/'.$name);
-            file_put_contents($path.'/Cargo.toml', $cargoToml);
+            file_put_contents($path.'/'.$file, $manifest);
 
             if ($withArtisan) {
                 touch($path.'/artisan');
@@ -754,13 +754,17 @@ class SiteTest extends TestCase
             return $path;
         };
 
-        $this->assertTrue($site->isLaravelRustApp($app('rust-app', "[dependencies]\nlaravel-rust = { version = \"0.3\" }\n")));
-        $this->assertFalse($site->isLaravelRustApp($app('axum-app', "[dependencies]\naxum = \"0.8\"\n")));
-        $this->assertFalse($site->isLaravelRustApp($app('php-app-with-crate', "[dependencies]\nlaravel-rust = \"0.3\"\n", true)));
-        $this->assertFalse($site->isLaravelRustApp(__DIR__.'/output'));
+        $this->assertTrue($site->isLaravelRustOrGoApp($app('rust-app', "[dependencies]\nlaravel-rust = { version = \"0.3\" }\n")));
+        $this->assertFalse($site->isLaravelRustOrGoApp($app('axum-app', "[dependencies]\naxum = \"0.8\"\n")));
+        $this->assertFalse($site->isLaravelRustOrGoApp($app('php-app-with-crate', "[dependencies]\nlaravel-rust = \"0.3\"\n", true)));
+        $this->assertTrue($site->isLaravelRustOrGoApp($app('go-app', "module app\n\ngo 1.27\n\nrequire go.laravel.com v0.3.0\n", false, 'go.mod')));
+        $this->assertTrue($site->isLaravelRustOrGoApp($app('go-app-block', "module app\n\nrequire (\n\tgo.laravel.com v0.3.0\n\tgithub.com/x/y v1.0.0\n)\n", false, 'go.mod')));
+        $this->assertFalse($site->isLaravelRustOrGoApp($app('gin-app', "module app\n\nrequire github.com/gin-gonic/gin v1.10.0\n", false, 'go.mod')));
+        $this->assertFalse($site->isLaravelRustOrGoApp($app('php-app-with-module', "module app\n\nrequire go.laravel.com v0.3.0\n", true, 'go.mod')));
+        $this->assertFalse($site->isLaravelRustOrGoApp(__DIR__.'/output'));
     }
 
-    public function test_link_laravel_rust_app_proxies_a_free_port_and_runs_laravel_dev()
+    public function test_link_laravel_rust_or_go_app_proxies_a_free_port_and_runs_laravel_dev()
     {
         $config = Mockery::mock(Configuration::class);
         $config->shouldReceive('read')
@@ -780,7 +784,7 @@ class SiteTest extends TestCase
 
         $site->proxyCreate('other-app', 'http://127.0.0.1:8100');
 
-        $site->linkLaravelRust('/Users/me/Sites/my-app', 'my-app', true);
+        $site->linkLaravelRustOrGo('/Users/me/Sites/my-app', 'my-app', true);
 
         $this->assertSame('http://127.0.0.1:8102', $site->proxies()->get('my-app')['path']);
         $this->assertSame('https://my-app.test', $site->proxies()->get('my-app')['url']);
@@ -792,7 +796,7 @@ class SiteTest extends TestCase
         $this->assertStringContainsString("<string>SERVER_PORT=8102 APP_URL='https://my-app.test' laravel dev</string>", $plist);
         $this->assertStringContainsString('<string>/Users/me/Sites/my-app</string>', $plist);
 
-        $site->linkLaravelRust('/Users/me/Sites/my-app', 'my-app', true);
+        $site->linkLaravelRustOrGo('/Users/me/Sites/my-app', 'my-app', true);
 
         $this->assertSame('http://127.0.0.1:8102', $site->proxies()->get('my-app')['path']);
     }
