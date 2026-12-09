@@ -663,7 +663,7 @@ class SiteTest extends TestCase
 
         $cli = Mockery::mock(CommandLine::class);
         $cli->shouldReceive('run')->with("id -u '".user()."'")->andReturn("501\n");
-        $cli->shouldReceive('run')->with("launchctl bootstrap gui/501 '".$plistPath."'")->once();
+        $cli->shouldReceive('run')->with("launchctl bootstrap gui/501 '".$plistPath."'", Mockery::type('callable'))->once();
 
         swap(Configuration::class, $config);
         swap(CommandLine::class, $cli);

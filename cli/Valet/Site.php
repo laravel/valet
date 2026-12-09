@@ -1069,7 +1069,12 @@ class Site
             $this->files->getStub('proxy.plist')
         ));
 
-        $this->cli->run('launchctl bootstrap '.$this->launchdUserDomain().' '.escapeshellarg($plistPath));
+        $this->cli->run(
+            'launchctl bootstrap '.$this->launchdUserDomain().' '.escapeshellarg($plistPath),
+            function ($exitCode, $outputMessage) use ($command) {
+                warning("Valet could not start [$command] [$exitCode: ".trim($outputMessage).'].');
+            }
+        );
 
         info('Valet will keep ['.$command.'] running in ['.$directory.'] for ['.$proxyUrl.'].');
     }
