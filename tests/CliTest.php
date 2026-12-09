@@ -228,6 +228,7 @@ class CliTest extends BaseApplicationTestCase
         [$app, $tester] = $this->appAndTester();
 
         $site = Mockery::mock(RealSite::class);
+        $site->shouldReceive('isLaravelRustApp')->andReturn(false);
         $site->shouldReceive('link')->with(getcwd(), basename(getcwd()))->once();
         swap(RealSite::class, $site);
 
@@ -240,6 +241,7 @@ class CliTest extends BaseApplicationTestCase
         [$app, $tester] = $this->appAndTester();
 
         $site = Mockery::mock(RealSite::class);
+        $site->shouldReceive('isLaravelRustApp')->andReturn(false);
         $site->shouldReceive('link')->once();
         $site->shouldReceive('domain')->andReturn('mysite.test');
         $site->shouldReceive('secure')->once();
@@ -294,6 +296,7 @@ class CliTest extends BaseApplicationTestCase
         $brewMock->shouldReceive('installed')->with($fullPhpVersion);
         $brewMock->shouldReceive('determineAliasedVersion')->with($fullPhpVersion)->andReturn($fullPhpVersion);
 
+        $siteMock->shouldReceive('isLaravelRustApp')->andReturn(false);
         $siteMock->shouldReceive('link')->with($cwd, $name)->once();
         $siteMock->shouldReceive('getSiteUrl')->with($name)->andReturn($host);
         $siteMock->shouldReceive('phpRcVersion')->with($name, $cwd)->andReturn($phpRcVersion);
@@ -317,6 +320,24 @@ class CliTest extends BaseApplicationTestCase
         $tester->assertCommandIsSuccessful();
 
         $this->assertStringContainsString('is now using '.$fullPhpVersion, $tester->getDisplay());
+    }
+
+    public function test_link_command_serves_a_laravel_rust_app()
+    {
+        [$app, $tester] = $this->appAndTester();
+
+        $site = Mockery::mock(RealSite::class);
+        $site->shouldReceive('isLaravelRustApp')->with(getcwd())->andReturn(true);
+        $site->shouldReceive('linkLaravelRust')->with(getcwd(), 'my-app', true)->once();
+        $site->shouldNotReceive('link');
+        swap(RealSite::class, $site);
+
+        $nginx = Mockery::mock(Nginx::class);
+        $nginx->shouldReceive('restart')->once();
+        swap(Nginx::class, $nginx);
+
+        $tester->run(['command' => 'link', 'name' => 'my-app', '--secure' => true]);
+        $tester->assertCommandIsSuccessful();
     }
 
     public function test_links_command()
@@ -354,6 +375,24 @@ class CliTest extends BaseApplicationTestCase
         $this->assertEquals(0, Site::links()->count());
     }
 
+    public function test_unlink_command_removes_a_proxy_with_a_process()
+    {
+        [$app, $tester] = $this->appAndTester();
+
+        $site = Mockery::mock(RealSite::class);
+        $site->shouldReceive('hasProxyProcess')->with('my-app')->andReturn(true);
+        $site->shouldReceive('proxyDelete')->with('my-app')->once();
+        $site->shouldNotReceive('unlink');
+        swap(RealSite::class, $site);
+
+        $nginx = Mockery::mock(Nginx::class);
+        $nginx->shouldReceive('restart')->once();
+        swap(Nginx::class, $nginx);
+
+        $tester->run(['command' => 'unlink', 'name' => 'my-app']);
+        $tester->assertCommandIsSuccessful();
+    }
+
     public function test_unlink_command_unsecures_as_well()
     {
         [$app, $tester] = $this->appAndTester();
@@ -361,6 +400,7 @@ class CliTest extends BaseApplicationTestCase
         Site::link(__DIR__.'/fixtures/Parked/Sites/my-best-site', 'tighten');
 
         $site = Mockery::mock(RealSite::class);
+        $site->shouldReceive('hasProxyProcess')->with('tighten')->andReturn(false);
         $site->shouldReceive('domain')->with('tighten')->once()->andReturn('tighten.test');
         $site->shouldReceive('unlink')->with('tighten')->once()->andReturn('tighten');
         $site->shouldReceive('unsecure')->with('tighten.test')->once();

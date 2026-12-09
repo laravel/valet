@@ -738,6 +738,65 @@ class SiteTest extends TestCase
         $this->assertSame(['com.example.unrelated.plist'], array_values(array_diff(scandir(__DIR__.'/output/LaunchAgents'), ['.', '..'])));
     }
 
+    public function test_detects_laravel_rust_apps()
+    {
+        /** @var FixturesSiteFake $site */
+        $site = resolve(FixturesSiteFake::class);
+
+        $app = function (string $name, string $cargoToml, bool $withArtisan = false): string {
+            mkdir($path = __DIR__.'/output/'.$name);
+            file_put_contents($path.'/Cargo.toml', $cargoToml);
+
+            if ($withArtisan) {
+                touch($path.'/artisan');
+            }
+
+            return $path;
+        };
+
+        $this->assertTrue($site->isLaravelRustApp($app('rust-app', "[dependencies]\nlaravel-rust = { version = \"0.3\" }\n")));
+        $this->assertFalse($site->isLaravelRustApp($app('axum-app', "[dependencies]\naxum = \"0.8\"\n")));
+        $this->assertFalse($site->isLaravelRustApp($app('php-app-with-crate', "[dependencies]\nlaravel-rust = \"0.3\"\n", true)));
+        $this->assertFalse($site->isLaravelRustApp(__DIR__.'/output'));
+    }
+
+    public function test_link_laravel_rust_app_proxies_a_free_port_and_runs_laravel_dev()
+    {
+        $config = Mockery::mock(Configuration::class);
+        $config->shouldReceive('read')
+            ->andReturn(['tld' => 'test', 'loopback' => VALET_LOOPBACK]);
+
+        $cli = Mockery::mock(CommandLine::class);
+        $cli->shouldReceive('run')->andReturn('501');
+
+        swap(Configuration::class, $config);
+        swap(CommandLine::class, $cli);
+
+        /** @var FixturesSiteFake $site */
+        $site = resolve(FixturesSiteFake::class);
+
+        $site->useOutput();
+        $site->portsInUse = [8101];
+
+        $site->proxyCreate('other-app', 'http://127.0.0.1:8100');
+
+        $site->linkLaravelRust('/Users/me/Sites/my-app', 'my-app', true);
+
+        $this->assertSame('http://127.0.0.1:8102', $site->proxies()->get('my-app')['path']);
+        $this->assertSame('https://my-app.test', $site->proxies()->get('my-app')['url']);
+        $this->assertTrue($site->hasProxyProcess('my-app'));
+        $this->assertFalse($site->hasProxyProcess('other-app'));
+
+        $plist = file_get_contents(__DIR__.'/output/LaunchAgents/com.laravel.valet.proxy.my-app.test.plist');
+
+        $this->assertStringContainsString("<string>SERVER_PORT=8102 APP_URL='https://my-app.test' laravel dev</string>", $plist);
+        $this->assertStringContainsString('<string>/Users/me/Sites/my-app</string>', $plist);
+
+        $site->linkLaravelRust('/Users/me/Sites/my-app', 'my-app', true);
+
+        $this->assertSame('http://127.0.0.1:8102', $site->proxies()->get('my-app')['path']);
+    }
+
     public function test_remove_multiple_proxies()
     {
         $config = Mockery::mock(Configuration::class);
@@ -1968,9 +2027,16 @@ class FixturesSiteFake extends Site
      * Use a named fixture (tests/fixtures/[Name]) for this
      * instance of the Site.
      */
+    public array $portsInUse = [];
+
     public function launchAgentsPath(?string $additionalPath = null): string
     {
         return $this->valetHomePath().'/LaunchAgents'.($additionalPath ? '/'.$additionalPath : '');
+    }
+
+    public function isPortInUse(int $port): bool
+    {
+        return in_array($port, $this->portsInUse);
     }
 
     public function useFixture($fixtureName)

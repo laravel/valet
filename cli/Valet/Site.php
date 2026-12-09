@@ -1097,6 +1097,76 @@ class Site
     }
 
     /**
+     * Determine if a command is kept running for the given proxy.
+     */
+    public function hasProxyProcess(string $name): bool
+    {
+        return $this->files->exists($this->launchAgentsPath('com.laravel.valet.proxy.'.$this->domain($name).'.plist'));
+    }
+
+    /**
+     * Determine if the given directory holds a Laravel Rust application.
+     *
+     * A Rust crate inside a PHP application, next to its artisan file, leaves it a PHP site.
+     */
+    public function isLaravelRustApp(string $path): bool
+    {
+        return $this->files->exists($path.'/Cargo.toml')
+            && ! $this->files->exists($path.'/artisan')
+            && preg_match('/^\s*laravel-rust\s*=/m', $this->files->get($path.'/Cargo.toml')) === 1;
+    }
+
+    /**
+     * Serve the Laravel Rust application in the given directory: proxy its domain to a port of
+     * its own and keep "laravel dev" running there, which rebuilds the server when code changes.
+     */
+    public function linkLaravelRust(string $path, string $name, bool $secure): void
+    {
+        $port = $this->proxyPort($name);
+        $url = ($secure ? 'https' : 'http').'://'.$this->domain($name);
+
+        $this->proxyCreate($name, 'http://127.0.0.1:'.$port, $secure);
+        $this->proxyProcessCreate($name, 'SERVER_PORT='.$port.' APP_URL='.escapeshellarg($url).' laravel dev', $path);
+    }
+
+    /**
+     * Get the port the given proxy already uses, or else the first port from 8100
+     * that no other proxy uses and nothing is listening on.
+     */
+    public function proxyPort(string $name): int
+    {
+        $ports = $this->proxies()->map(fn (array $proxy) => parse_url($proxy['path'], PHP_URL_PORT));
+
+        if ($ports->get($name)) {
+            return $ports->get($name);
+        }
+
+        $port = 8100;
+
+        while ($ports->contains($port) || $this->isPortInUse($port)) {
+            $port++;
+        }
+
+        return $port;
+    }
+
+    /**
+     * Determine if something is listening on the given local port.
+     */
+    public function isPortInUse(int $port): bool
+    {
+        $connection = @fsockopen('127.0.0.1', $port, $errorCode, $errorMessage, 0.2);
+
+        if ($connection === false) {
+            return false;
+        }
+
+        fclose($connection);
+
+        return true;
+    }
+
+    /**
      * Stop every command kept running for a proxy, for uninstall purpose.
      */
     public function uninstallProxyProcesses(): void
