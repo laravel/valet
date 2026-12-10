@@ -244,7 +244,7 @@ class CliTest extends BaseApplicationTestCase
         $site->shouldReceive('isLaravelRustOrGoApp')->andReturn(false);
         $site->shouldReceive('link')->once();
         $site->shouldReceive('domain')->andReturn('mysite.test');
-        $site->shouldReceive('secureProxy')->with('mysite.test', true)->andReturn(false);
+        $site->shouldReceive('secureProxy')->with('mysite.test', true, 368)->andReturn(false);
         $site->shouldReceive('secure')->once();
         swap(RealSite::class, $site);
 
@@ -347,9 +347,29 @@ class CliTest extends BaseApplicationTestCase
 
         $site = Mockery::mock(RealSite::class);
         $site->shouldReceive('isLaravelRustOrGoApp')->andReturn(true);
+        $site->shouldReceive('proxyProcessFor')->with(null, getcwd())->andReturn(null);
         $site->shouldReceive('link')->with(getcwd(), 'my-app')->once();
         $site->shouldNotReceive('linkLaravelRustOrGo');
+        $site->shouldNotReceive('proxyDelete');
         swap(RealSite::class, $site);
+
+        $tester->run(['command' => 'link', 'name' => 'my-app', '--php' => true]);
+        $tester->assertCommandIsSuccessful();
+    }
+
+    public function test_link_command_with_php_flag_removes_the_apps_earlier_proxy()
+    {
+        [$app, $tester] = $this->appAndTester();
+
+        $site = Mockery::mock(RealSite::class);
+        $site->shouldReceive('proxyProcessFor')->with(null, getcwd())->andReturn('my-app.test');
+        $site->shouldReceive('proxyDelete')->with('my-app.test')->once();
+        $site->shouldReceive('link')->with(getcwd(), 'my-app')->once();
+        swap(RealSite::class, $site);
+
+        $nginx = Mockery::mock(Nginx::class);
+        $nginx->shouldReceive('restart')->once();
+        swap(Nginx::class, $nginx);
 
         $tester->run(['command' => 'link', 'name' => 'my-app', '--php' => true]);
         $tester->assertCommandIsSuccessful();
@@ -482,7 +502,7 @@ class CliTest extends BaseApplicationTestCase
 
         $site = Mockery::mock(RealSite::class);
         $site->shouldReceive('domain')->andReturn('my-app.test');
-        $site->shouldReceive('secureProxy')->with('my-app.test', true)->once()->andReturn(true);
+        $site->shouldReceive('secureProxy')->with('my-app.test', true, 368)->once()->andReturn(true);
         $site->shouldReceive('secureProxy')->with('my-app.test', false)->once()->andReturn(true);
         $site->shouldNotReceive('secure');
         $site->shouldNotReceive('unsecure');
@@ -505,7 +525,7 @@ class CliTest extends BaseApplicationTestCase
 
         $site = Mockery::mock(RealSite::class);
         $site->shouldReceive('domain')->andReturn('tighten.test');
-        $site->shouldReceive('secureProxy')->with('tighten.test', true)->andReturn(false);
+        $site->shouldReceive('secureProxy')->with('tighten.test', true, '12345')->andReturn(false);
         $site->shouldReceive('secure')->with('tighten.test', null, 12345)->once();
         swap(RealSite::class, $site);
 

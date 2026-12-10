@@ -211,6 +211,12 @@ if (is_dir(VALET_HOME_PATH)) {
             return Nginx::restart();
         }
 
+        // A Laravel Rust or Go app linked before keeps its proxy and command otherwise, which would hide the link.
+        if ($php && $proxy = Site::proxyProcessFor(null, getcwd())) {
+            Site::proxyDelete($proxy);
+            Nginx::restart();
+        }
+
         $linkPath = Site::link(getcwd(), $name);
 
         info('A ['.$name.'] symbolic link has been created in ['.$linkPath.'].');
@@ -269,7 +275,7 @@ if (is_dir(VALET_HOME_PATH)) {
     $app->command('secure [domain] [--expireIn=]', function (OutputInterface $output, $domain = null, $expireIn = 368) {
         $url = Site::domain($domain);
 
-        if (! Site::secureProxy($url, true)) {
+        if (! Site::secureProxy($url, true, $expireIn)) {
             Site::secure($url, null, $expireIn);
         }
 

@@ -778,6 +778,44 @@ class SiteTest extends TestCase
 
         $this->assertFileDoesNotExist($plistPath);
         $cli->shouldHaveReceived('run')->with("launchctl bootout gui/501 '".$plistPath."'")->once();
+        $cli->shouldHaveReceived('run')->with("launchctl enable 'gui/501/com.laravel.valet.proxy.my-app.test'")->twice();
+    }
+
+    public function test_a_refused_restart_keeps_the_existing_agent()
+    {
+        $config = Mockery::mock(Configuration::class);
+        $config->shouldReceive('read')
+            ->andReturn(['tld' => 'test', 'loopback' => VALET_LOOPBACK]);
+
+        $plistPath = __DIR__.'/output/LaunchAgents/com.laravel.valet.proxy.my-app.test.plist';
+        $bootstrapRefused = false;
+
+        $cli = Mockery::mock(CommandLine::class);
+        $cli->shouldReceive('run')
+            ->andReturnUsing(function ($command, $onError = null) use (&$bootstrapRefused) {
+                if ($bootstrapRefused && $onError && str_starts_with($command, 'launchctl bootstrap ')) {
+                    $onError(37, 'Bootstrap failed: 37: Operation already in progress');
+                }
+
+                return '501';
+            });
+
+        swap(Configuration::class, $config);
+        swap(CommandLine::class, $cli);
+
+        /** @var FixturesSiteFake $site */
+        $site = resolve(FixturesSiteFake::class);
+
+        $site->useOutput();
+
+        $site->proxyProcessCreate('my-app', 'npm start', '/Users/me/Sites/my-app');
+        $site->stopProxyProcesses();
+
+        $bootstrapRefused = true;
+        $site->startProxyProcesses();
+
+        $this->assertFileExists($plistPath);
+        $this->assertSame(['my-app.test' => ['command' => 'npm start', 'directory' => '/Users/me/Sites/my-app']], $site->proxyProcesses());
     }
 
     public function test_remove_proxy_moves_its_process_to_another_domain_of_the_proxy()
@@ -844,7 +882,7 @@ class SiteTest extends TestCase
             putenv('PATH='.$path);
         }
 
-        $cli->shouldHaveReceived('run')->with("launchctl enable 'gui/501/com.laravel.valet.proxy.my-app.test'")->twice();
+        $cli->shouldHaveReceived('run')->with("launchctl enable 'gui/501/com.laravel.valet.proxy.my-app.test'")->times(3);
         $cli->shouldHaveReceived('run')->with("launchctl bootstrap gui/501 '".$plistPath."'", Mockery::type('callable'))->twice();
         $this->assertStringContainsString('<string>/new/toolchain/bin:', file_get_contents($plistPath));
         $this->assertSame(['my-app.test' => ['command' => 'npm start', 'directory' => '/Users/me/Sites/my-app']], $site->proxyProcesses());
@@ -866,7 +904,8 @@ class SiteTest extends TestCase
 
         $site->proxyCreate('my-app', 'http://127.0.0.1:8100');
 
-        $this->assertTrue($site->secureProxy('my-app.test', true));
+        $this->assertTrue($site->secureProxy('my-app.test', true, 30));
+        $this->assertSame(30, $site->certificateDays['my-app.test']);
         $this->assertSame('https://my-app.test', $site->proxies()->get('my-app')['url']);
         $this->assertSame('http://127.0.0.1:8100', $site->proxies()->get('my-app')['path']);
 
@@ -958,11 +997,10 @@ class SiteTest extends TestCase
         $site->proxyCreate('other-app', 'http://127.0.0.1:8100');
         @mkdir(__DIR__.'/output/Sites');
         symlink(__DIR__.'/fixtures/Parked/Sites/my-best-site', __DIR__.'/output/Sites/my-app');
-        $this->assertTrue($site->links()->has('my-app'));
 
         $site->linkLaravelRustOrGo('/Users/me/Sites/my-app', 'my-app', true);
 
-        $this->assertFalse($site->links()->has('my-app'));
+        $this->assertFalse(is_link(__DIR__.'/output/Sites/my-app'));
 
         $this->assertSame('http://127.0.0.1:8102', $site->proxies()->get('my-app')['path']);
         $this->assertSame('https://my-app.test', $site->proxies()->get('my-app')['url']);
@@ -2207,6 +2245,8 @@ class FixturesSiteFake extends Site
 
     public array $portsInUse = [];
 
+    public array $certificateDays = [];
+
     public function launchAgentsPath(?string $additionalPath = null): string
     {
         return $this->valetHomePath().'/LaunchAgents'.($additionalPath ? '/'.$additionalPath : '');
@@ -2257,6 +2297,7 @@ class FixturesSiteFake extends Site
         $keyPath = $this->certificatesPath($urlWithTld, 'key');
 
         $counter = $this->crtCounter++;
+        $this->certificateDays[$urlWithTld] = $caExpireInDays;
 
         file_put_contents($crtPath, 'crt:'.$urlWithTld.':'.$counter);
         file_put_contents($keyPath, 'key:'.$urlWithTld.':'.$counter);

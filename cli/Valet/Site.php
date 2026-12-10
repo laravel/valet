@@ -981,7 +981,7 @@ class Site
      * @param  string  $url  The domain name to serve
      * @param  string  $host  The URL to proxy to, eg: http://127.0.0.1:8080
      */
-    public function proxyCreate(string $url, string $host, bool $secure = false): void
+    public function proxyCreate(string $url, string $host, bool $secure = false, int $certificateExpireInDays = 396): void
     {
         if (! preg_match('~^https?://.*$~', $host)) {
             throw new \InvalidArgumentException(sprintf('"%s" is not a valid URL', $host));
@@ -1007,7 +1007,7 @@ class Site
             );
 
             if ($secure) {
-                $this->secure($proxyUrl, $siteConf);
+                $this->secure($proxyUrl, $siteConf, $certificateExpireInDays);
             } else {
                 $this->put($proxyUrl, $siteConf);
             }
@@ -1039,17 +1039,17 @@ class Site
 
             info('Valet will no longer proxy [https://'.$proxyUrl.'].');
 
-            if ($process) {
-                info('Valet stopped the command it kept running for ['.$proxyUrl.'].');
-            }
-
-            // Another domain still proxied to the same host needs the command, so it moves there.
+            // Any other domain still proxied to the same host is served by that command, so it moves there.
             $sibling = $process ? $this->proxies()->first(
                 fn (array $proxy) => $proxy['path'] === $host && ! $proxyUrls->contains($proxy['site'].'.'.$tld)
             ) : null;
 
             if ($sibling) {
+                info('['.$sibling['site'].'.'.$tld.'] also proxies to ['.$host.'], so Valet moves the command it kept running for ['.$proxyUrl.'] there.');
+
                 $this->proxyProcessCreate($sibling['site'], $process['command'], $process['directory']);
+            } elseif ($process) {
+                info('Valet stopped the command it kept running for ['.$proxyUrl.'].');
             }
         }
     }
@@ -1058,7 +1058,7 @@ class Site
      * Secure or unsecure the given URL as the proxy it is, so it keeps proxying. Returns false
      * if the URL isn't a proxy created by Valet.
      */
-    public function secureProxy(string $url, bool $secure): bool
+    public function secureProxy(string $url, bool $secure, int $certificateExpireInDays = 396): bool
     {
         $siteConf = $this->getSiteConfigFileContents($url);
 
@@ -1068,7 +1068,7 @@ class Site
             return false;
         }
 
-        $this->proxyCreate($url, $host, $secure);
+        $this->proxyCreate($url, $host, $secure, $certificateExpireInDays);
 
         return true;
     }
@@ -1076,8 +1076,8 @@ class Site
     /**
      * Keep the given command running with a launchd agent, so the proxied server is always up.
      *
-     * The agent starts at login and restarts the command if it exits, first emptying its log
-     * once that reaches 10 MB. It is keyed on the first domain of the proxy and runs with the
+     * The agent starts at login and restarts the command if it exits. Each time the command starts,
+     * its log is emptied if it has reached 10 MB. It is keyed on the first domain of the proxy and runs with the
      * PATH of the shell that created it, or that last ran "valet start" or "valet restart".
      */
     public function proxyProcessCreate(string $url, string $command, string $directory): void
@@ -1089,10 +1089,12 @@ class Site
             $proxyUrl .= '.'.$tld;
         }
 
-        $this->proxyProcessDelete($proxyUrl);
-
         $label = 'com.laravel.valet.proxy.'.$proxyUrl;
         $plistPath = $this->launchAgentsPath($label.'.plist');
+        $replacing = $this->files->exists($plistPath);
+
+        $this->proxyProcessDelete($proxyUrl);
+
         $logPath = $this->valetHomePath().'/Log/'.$proxyUrl.'-process.log';
         $domain = $this->launchdUserDomain();
 
@@ -1116,11 +1118,18 @@ class Site
         $this->cli->run('launchctl enable '.escapeshellarg($domain.'/'.$label));
         $this->cli->run(
             'launchctl bootstrap '.$domain.' '.escapeshellarg($plistPath),
-            function ($exitCode, $outputMessage) use ($command, $plistPath, &$started) {
+            function ($exitCode, $outputMessage) use ($command, $plistPath, $replacing, &$started) {
                 $started = false;
+                $error = "Valet could not start [$command] [$exitCode: ".trim($outputMessage).'].';
+
+                // The agent is the only record of a command that already existed, so it is kept for a retry.
+                if ($replacing) {
+                    return warning($error.' Run "valet start" to try again.');
+                }
+
                 $this->files->unlink($plistPath);
 
-                warning("Valet could not start [$command] [$exitCode: ".trim($outputMessage).'].');
+                warning($error);
             }
         );
 
@@ -1140,7 +1149,11 @@ class Site
             return;
         }
 
-        $this->cli->run('launchctl bootout '.$this->launchdUserDomain().' '.escapeshellarg($plistPath));
+        $domain = $this->launchdUserDomain();
+
+        $this->cli->run('launchctl bootout '.$domain.' '.escapeshellarg($plistPath));
+        // Clears the override "valet stop" leaves, which launchd keeps after the agent is gone.
+        $this->cli->run('launchctl enable '.escapeshellarg($domain.'/com.laravel.valet.proxy.'.$proxyUrl));
         $this->files->unlink($plistPath);
     }
 
@@ -1239,7 +1252,9 @@ class Site
 
     /**
      * Determine if the given Cargo.toml is a Laravel Rust application's. Like the Laravel CLI, it
-     * needs a library named "app" and a laravel-rust entry in [dependencies], in any TOML form.
+     * needs a library named "app" and a laravel-rust entry in [dependencies], as a key under
+     * [dependencies], a dotted key or a [dependencies.laravel-rust] table. It reads the manifest
+     * line by line, so inline tables such as lib = { name = "app" } are not recognised.
      */
     private function isLaravelRustManifest(string $manifest): bool
     {
