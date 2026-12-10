@@ -1059,7 +1059,7 @@ class Site
 
         $this->files->putAsUser($plistPath, str_replace(
             ['VALET_PROXY_LABEL', 'VALET_PROXY_DIRECTORY', 'VALET_PROXY_COMMAND', 'VALET_PROXY_PATH', 'VALET_PROXY_LOG'],
-            array_map(fn (string $value) => htmlspecialchars($value, ENT_XML1), [
+            array_map(fn (string $value) => htmlspecialchars($value, ENT_XML1 | ENT_SUBSTITUTE), [
                 'com.laravel.valet.proxy.'.$proxyUrl,
                 $directory,
                 $command,
@@ -1069,14 +1069,21 @@ class Site
             $this->files->getStub('proxy.plist')
         ));
 
+        $started = true;
+
         $this->cli->run(
             'launchctl bootstrap '.$this->launchdUserDomain().' '.escapeshellarg($plistPath),
-            function ($exitCode, $outputMessage) use ($command) {
+            function ($exitCode, $outputMessage) use ($command, $plistPath, &$started) {
+                $started = false;
+                $this->files->unlink($plistPath);
+
                 warning("Valet could not start [$command] [$exitCode: ".trim($outputMessage).'].');
             }
         );
 
-        info('Valet will keep ['.$command.'] running in ['.$directory.'] for ['.$proxyUrl.'].');
+        if ($started) {
+            info('Valet will keep ['.$command.'] running in ['.$directory.'] for ['.$proxyUrl.'].');
+        }
     }
 
     /**
@@ -1105,9 +1112,36 @@ class Site
     }
 
     /**
+     * Get the proxy whose command is kept running for the given name or, without a name, for the
+     * given directory, which also finds an application linked under a name other than its directory's.
+     */
+    public function proxyProcessFor(?string $name, string $directory): ?string
+    {
+        if ($name) {
+            return $this->hasProxyProcess($name) ? $name : null;
+        }
+
+        if (! $this->files->isDir($this->launchAgentsPath())) {
+            return null;
+        }
+
+        foreach ($this->files->scandir($this->launchAgentsPath()) as $file) {
+            if (preg_match('/^com\.laravel\.valet\.proxy\.(.+)\.plist$/', $file, $matches)
+                && preg_match('#<key>WorkingDirectory</key>\s*<string>(.*?)</string>#s', $this->files->get($this->launchAgentsPath($file)), $plist)
+                && html_entity_decode($plist[1], ENT_XML1) === $directory) {
+                return $matches[1];
+            }
+        }
+
+        return null;
+    }
+
+    /**
      * Determine if the given directory holds a Laravel Rust or Laravel Go application.
      *
-     * A Rust crate or Go module inside a PHP application, next to its artisan file, leaves it a PHP site.
+     * The Laravel CLI tries Rust and Go before PHP. Valet tries PHP first: a directory with an
+     * artisan file stays a PHP site, so a Rust crate or Go module inside a PHP application
+     * doesn't change how it is served.
      */
     public function isLaravelRustOrGoApp(string $path): bool
     {
@@ -1116,7 +1150,7 @@ class Site
         }
 
         return ($this->files->exists($path.'/Cargo.toml')
-                && preg_match('/^\s*laravel-rust\s*=/m', $this->files->get($path.'/Cargo.toml')) === 1)
+                && $this->isLaravelRustManifest($this->files->get($path.'/Cargo.toml')))
             || ($this->files->exists($path.'/go.mod')
                 && preg_match('/^\s*(require\s+)?go\.laravel\.com\s/m', $this->files->get($path.'/go.mod')) === 1);
     }
@@ -1124,14 +1158,47 @@ class Site
     /**
      * Serve the Laravel Rust or Laravel Go application in the given directory: proxy its domain to a
      * port of its own and keep "laravel dev" running there, which rebuilds the server when code changes.
+     *
+     * A link made for the application before Valet served these would hide its proxy, so it is removed.
      */
     public function linkLaravelRustOrGo(string $path, string $name, bool $secure): void
     {
+        if ($this->files->isLink($this->sitesPath($name))) {
+            $this->files->unlink($this->sitesPath($name));
+        }
+
         $port = $this->proxyPort($name);
         $url = ($secure ? 'https' : 'http').'://'.$this->domain($name);
 
         $this->proxyCreate($name, 'http://127.0.0.1:'.$port, $secure);
         $this->proxyProcessCreate($name, 'SERVER_PORT='.$port.' APP_URL='.escapeshellarg($url).' laravel dev', $path);
+    }
+
+    /**
+     * Determine if the given Cargo.toml is a Laravel Rust application's. Like the Laravel CLI, it
+     * needs a library named "app" and a laravel-rust entry in [dependencies], in any TOML form.
+     */
+    private function isLaravelRustManifest(string $manifest): bool
+    {
+        $table = '';
+        $libraryIsApp = $dependsOnLaravelRust = false;
+
+        foreach (preg_split('/\R/', $manifest) as $line) {
+            if (preg_match('/^\s*\[\[?([^\[\]]+)\]\]?\s*(#.*)?$/', $line, $matches)) {
+                $key = $table = preg_replace('/[\s"\']/', '', $matches[1]);
+            } elseif (preg_match('/^\s*([\w.\-"\' ]+?)\s*=\s*(.*)$/', $line, $matches)) {
+                $key = ltrim($table.'.'.preg_replace('/[\s"\']/', '', $matches[1]), '.');
+                $libraryIsApp = $libraryIsApp || ($key === 'lib.name' && preg_match('/^["\']app["\']\s*(#.*)?$/', $matches[2]) === 1);
+            } else {
+                continue;
+            }
+
+            $dependsOnLaravelRust = $dependsOnLaravelRust
+                || $key === 'dependencies.laravel-rust'
+                || str_starts_with($key, 'dependencies.laravel-rust.');
+        }
+
+        return $libraryIsApp && $dependsOnLaravelRust;
     }
 
     /**

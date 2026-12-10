@@ -355,6 +355,10 @@ class CliTest extends BaseApplicationTestCase
     {
         [$app, $tester] = $this->appAndTester();
 
+        $site = Mockery::mock(resolve(RealSite::class));
+        $site->shouldReceive('proxyProcessFor')->andReturn(null);
+        swap(RealSite::class, $site);
+
         Site::link(getcwd(), basename(getcwd()));
 
         $tester->run(['command' => 'unlink']);
@@ -366,6 +370,10 @@ class CliTest extends BaseApplicationTestCase
     public function test_unlink_command_with_parameter()
     {
         [$app, $tester] = $this->appAndTester();
+
+        $site = Mockery::mock(resolve(RealSite::class));
+        $site->shouldReceive('proxyProcessFor')->andReturn(null);
+        swap(RealSite::class, $site);
 
         Site::link(__DIR__.'/fixtures/Parked/Sites/my-best-site', 'tighten');
 
@@ -380,7 +388,7 @@ class CliTest extends BaseApplicationTestCase
         [$app, $tester] = $this->appAndTester();
 
         $site = Mockery::mock(RealSite::class);
-        $site->shouldReceive('hasProxyProcess')->with('my-app')->andReturn(true);
+        $site->shouldReceive('proxyProcessFor')->with('my-app', getcwd())->andReturn('my-app');
         $site->shouldReceive('proxyDelete')->with('my-app')->once();
         $site->shouldNotReceive('unlink');
         swap(RealSite::class, $site);
@@ -393,6 +401,24 @@ class CliTest extends BaseApplicationTestCase
         $tester->assertCommandIsSuccessful();
     }
 
+    public function test_unlink_command_without_a_name_finds_an_app_linked_under_another_name()
+    {
+        [$app, $tester] = $this->appAndTester();
+
+        $site = Mockery::mock(RealSite::class);
+        $site->shouldReceive('proxyProcessFor')->with(null, getcwd())->andReturn('my-custom-name.test');
+        $site->shouldReceive('proxyDelete')->with('my-custom-name.test')->once();
+        $site->shouldNotReceive('unlink');
+        swap(RealSite::class, $site);
+
+        $nginx = Mockery::mock(Nginx::class);
+        $nginx->shouldReceive('restart')->once();
+        swap(Nginx::class, $nginx);
+
+        $tester->run(['command' => 'unlink']);
+        $tester->assertCommandIsSuccessful();
+    }
+
     public function test_unlink_command_unsecures_as_well()
     {
         [$app, $tester] = $this->appAndTester();
@@ -400,7 +426,7 @@ class CliTest extends BaseApplicationTestCase
         Site::link(__DIR__.'/fixtures/Parked/Sites/my-best-site', 'tighten');
 
         $site = Mockery::mock(RealSite::class);
-        $site->shouldReceive('hasProxyProcess')->with('tighten')->andReturn(false);
+        $site->shouldReceive('proxyProcessFor')->with('tighten', getcwd())->andReturn(null);
         $site->shouldReceive('domain')->with('tighten')->once()->andReturn('tighten.test');
         $site->shouldReceive('unlink')->with('tighten')->once()->andReturn('tighten');
         $site->shouldReceive('unsecure')->with('tighten.test')->once();

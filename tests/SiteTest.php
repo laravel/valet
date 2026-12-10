@@ -684,6 +684,61 @@ class SiteTest extends TestCase
         $this->assertStringContainsString('<string>'.__DIR__.'/output/Log/my-app.test-process.log</string>', $plist);
     }
 
+    public function test_add_proxy_process_removes_the_agent_when_launchd_refuses_it()
+    {
+        $config = Mockery::mock(Configuration::class);
+        $config->shouldReceive('read')
+            ->andReturn(['tld' => 'test', 'loopback' => VALET_LOOPBACK]);
+
+        $cli = Mockery::mock(CommandLine::class);
+        $cli->shouldReceive('run')->with("id -u '".user()."'")->andReturn("501\n");
+        $cli->shouldReceive('run')
+            ->with(Mockery::pattern('/^launchctl bootstrap /'), Mockery::type('callable'))
+            ->once()
+            ->andReturnUsing(function ($command, $onError) {
+                $onError(5, 'Bootstrap failed: 5: Input/output error');
+
+                return '';
+            });
+
+        swap(Configuration::class, $config);
+        swap(CommandLine::class, $cli);
+
+        /** @var FixturesSiteFake $site */
+        $site = resolve(FixturesSiteFake::class);
+
+        $site->useOutput();
+
+        $site->proxyProcessCreate('my-app', "cmd-\xC3-bad", '/Users/me/Sites/my-app');
+
+        $this->assertFalse($site->hasProxyProcess('my-app'));
+    }
+
+    public function test_proxy_process_is_found_by_name_or_by_directory()
+    {
+        $config = Mockery::mock(Configuration::class);
+        $config->shouldReceive('read')
+            ->andReturn(['tld' => 'test', 'loopback' => VALET_LOOPBACK]);
+
+        $cli = Mockery::mock(CommandLine::class);
+        $cli->shouldReceive('run')->andReturn('501');
+
+        swap(Configuration::class, $config);
+        swap(CommandLine::class, $cli);
+
+        /** @var FixturesSiteFake $site */
+        $site = resolve(FixturesSiteFake::class);
+
+        $site->useOutput();
+
+        $site->proxyProcessCreate('my-custom-name', 'laravel dev', '/Users/me/Sites/my-app & co');
+
+        $this->assertSame('my-custom-name.test', $site->proxyProcessFor(null, '/Users/me/Sites/my-app & co'));
+        $this->assertNull($site->proxyProcessFor(null, '/Users/me/Sites/my-app'));
+        $this->assertSame('my-custom-name', $site->proxyProcessFor('my-custom-name', '/anywhere'));
+        $this->assertNull($site->proxyProcessFor('my-app', '/Users/me/Sites/my-app & co'));
+    }
+
     public function test_remove_proxy_stops_its_process()
     {
         $config = Mockery::mock(Configuration::class);
@@ -754,9 +809,17 @@ class SiteTest extends TestCase
             return $path;
         };
 
-        $this->assertTrue($site->isLaravelRustOrGoApp($app('rust-app', "[dependencies]\nlaravel-rust = { version = \"0.3\" }\n")));
-        $this->assertFalse($site->isLaravelRustOrGoApp($app('axum-app', "[dependencies]\naxum = \"0.8\"\n")));
-        $this->assertFalse($site->isLaravelRustOrGoApp($app('php-app-with-crate', "[dependencies]\nlaravel-rust = \"0.3\"\n", true)));
+        $lib = "[package]\nname = \"my-app\"\n\n# Keep `app` as the library name when renaming the package.\n[lib]\nname = \"app\"\n\n";
+
+        $this->assertTrue($site->isLaravelRustOrGoApp($app('rust-app', $lib."[dependencies]\nlaravel-rust = { version = \"0.3\", features = [\"redis\"] }\nserde = \"1\"\n\n[profile.dev]\ndebug = \"line-tables-only\"\n")));
+        $this->assertTrue($site->isLaravelRustOrGoApp($app('rust-app-dotted', $lib."[dependencies]\nlaravel-rust.version = \"0.3\"\n")));
+        $this->assertTrue($site->isLaravelRustOrGoApp($app('rust-app-table', $lib."[dependencies.laravel-rust]\nversion = \"0.3\"\n")));
+        $this->assertTrue($site->isLaravelRustOrGoApp($app('rust-app-root-keys', "lib.name = 'app'\ndependencies.\"laravel-rust\" = \"0.3\"\n")));
+        $this->assertFalse($site->isLaravelRustOrGoApp($app('rust-app-other-lib', "[lib]\nname = \"web\"\n\n[dependencies]\nlaravel-rust = \"0.3\"\n")));
+        $this->assertFalse($site->isLaravelRustOrGoApp($app('rust-dev-dependency', $lib."[dev-dependencies]\nlaravel-rust = \"0.3\"\n")));
+        $this->assertFalse($site->isLaravelRustOrGoApp($app('rust-workspace', $lib."[workspace.dependencies]\nlaravel-rust = \"0.3\"\n")));
+        $this->assertFalse($site->isLaravelRustOrGoApp($app('axum-app', $lib."[dependencies]\naxum = \"0.8\"\n")));
+        $this->assertFalse($site->isLaravelRustOrGoApp($app('php-app-with-crate', $lib."[dependencies]\nlaravel-rust = \"0.3\"\n", true)));
         $this->assertTrue($site->isLaravelRustOrGoApp($app('go-app', "module app\n\ngo 1.27\n\nrequire go.laravel.com v0.3.0\n", false, 'go.mod')));
         $this->assertTrue($site->isLaravelRustOrGoApp($app('go-app-block', "module app\n\nrequire (\n\tgo.laravel.com v0.3.0\n\tgithub.com/x/y v1.0.0\n)\n", false, 'go.mod')));
         $this->assertFalse($site->isLaravelRustOrGoApp($app('gin-app', "module app\n\nrequire github.com/gin-gonic/gin v1.10.0\n", false, 'go.mod')));
@@ -783,8 +846,13 @@ class SiteTest extends TestCase
         $site->portsInUse = [8101];
 
         $site->proxyCreate('other-app', 'http://127.0.0.1:8100');
+        @mkdir(__DIR__.'/output/Sites');
+        symlink(__DIR__.'/fixtures/Parked/Sites/my-best-site', __DIR__.'/output/Sites/my-app');
+        $this->assertTrue($site->links()->has('my-app'));
 
         $site->linkLaravelRustOrGo('/Users/me/Sites/my-app', 'my-app', true);
+
+        $this->assertFalse($site->links()->has('my-app'));
 
         $this->assertSame('http://127.0.0.1:8102', $site->proxies()->get('my-app')['path']);
         $this->assertSame('https://my-app.test', $site->proxies()->get('my-app')['url']);
@@ -2027,10 +2095,6 @@ class FixturesSiteFake extends Site
         return $this->valetHomePath;
     }
 
-    /**
-     * Use a named fixture (tests/fixtures/[Name]) for this
-     * instance of the Site.
-     */
     public array $portsInUse = [];
 
     public function launchAgentsPath(?string $additionalPath = null): string
@@ -2043,6 +2107,10 @@ class FixturesSiteFake extends Site
         return in_array($port, $this->portsInUse);
     }
 
+    /**
+     * Use a named fixture (tests/fixtures/[Name]) for this
+     * instance of the Site.
+     */
     public function useFixture($fixtureName)
     {
         $this->valetHomePath = __DIR__.'/fixtures/'.$fixtureName;

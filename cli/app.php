@@ -202,6 +202,10 @@ if (is_dir(VALET_HOME_PATH)) {
         $name = $name ?: basename(getcwd());
 
         if (Site::isLaravelRustOrGoApp(getcwd())) {
+            if ($isolate) {
+                warning('Laravel Rust and Go applications don\'t run on PHP, so --isolate does nothing for them.');
+            }
+
             Site::linkLaravelRustOrGo(getcwd(), $name, $secure);
 
             return Nginx::restart();
@@ -240,8 +244,8 @@ if (is_dir(VALET_HOME_PATH)) {
      * Unlink a link from the Valet links directory.
      */
     $app->command('unlink [name]', function (OutputInterface $output, $name) {
-        if (Site::hasProxyProcess($name ?: basename(getcwd()))) {
-            Site::proxyDelete($name ?: basename(getcwd()));
+        if ($proxy = Site::proxyProcessFor($name, getcwd())) {
+            Site::proxyDelete($proxy);
 
             return Nginx::restart();
         }
