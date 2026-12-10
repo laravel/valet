@@ -244,6 +244,7 @@ class CliTest extends BaseApplicationTestCase
         $site->shouldReceive('isLaravelRustOrGoApp')->andReturn(false);
         $site->shouldReceive('link')->once();
         $site->shouldReceive('domain')->andReturn('mysite.test');
+        $site->shouldReceive('secureProxy')->with('mysite.test', true)->andReturn(false);
         $site->shouldReceive('secure')->once();
         swap(RealSite::class, $site);
 
@@ -337,6 +338,20 @@ class CliTest extends BaseApplicationTestCase
         swap(Nginx::class, $nginx);
 
         $tester->run(['command' => 'link', 'name' => 'my-app', '--secure' => true]);
+        $tester->assertCommandIsSuccessful();
+    }
+
+    public function test_link_command_with_php_flag_links_a_laravel_rust_or_go_app_as_php()
+    {
+        [$app, $tester] = $this->appAndTester();
+
+        $site = Mockery::mock(RealSite::class);
+        $site->shouldReceive('isLaravelRustOrGoApp')->andReturn(true);
+        $site->shouldReceive('link')->with(getcwd(), 'my-app')->once();
+        $site->shouldNotReceive('linkLaravelRustOrGo');
+        swap(RealSite::class, $site);
+
+        $tester->run(['command' => 'link', 'name' => 'my-app', '--php' => true]);
         $tester->assertCommandIsSuccessful();
     }
 
@@ -447,6 +462,7 @@ class CliTest extends BaseApplicationTestCase
 
         $site = Mockery::mock(RealSite::class);
         $site->shouldReceive('domain')->with('tighten')->andReturn('tighten.test');
+        $site->shouldReceive('secureProxy')->with('tighten.test', false)->andReturn(false);
         $site->shouldReceive('unsecure')->with('tighten.test')->once();
         swap(RealSite::class, $site);
 
@@ -460,12 +476,36 @@ class CliTest extends BaseApplicationTestCase
         $this->assertStringContainsString('will now serve traffic over HTTP.', $tester->getDisplay());
     }
 
+    public function test_secure_and_unsecure_commands_keep_a_proxy_a_proxy()
+    {
+        [$app, $tester] = $this->appAndTester();
+
+        $site = Mockery::mock(RealSite::class);
+        $site->shouldReceive('domain')->andReturn('my-app.test');
+        $site->shouldReceive('secureProxy')->with('my-app.test', true)->once()->andReturn(true);
+        $site->shouldReceive('secureProxy')->with('my-app.test', false)->once()->andReturn(true);
+        $site->shouldNotReceive('secure');
+        $site->shouldNotReceive('unsecure');
+        swap(RealSite::class, $site);
+
+        $nginx = Mockery::mock(Nginx::class);
+        $nginx->shouldReceive('restart')->twice();
+        swap(Nginx::class, $nginx);
+
+        $tester->run(['command' => 'secure', 'domain' => 'my-app']);
+        $tester->assertCommandIsSuccessful();
+
+        $tester->run(['command' => 'unsecure', 'domain' => 'my-app']);
+        $tester->assertCommandIsSuccessful();
+    }
+
     public function test_unsecure_command()
     {
         [$app, $tester] = $this->appAndTester();
 
         $site = Mockery::mock(RealSite::class);
         $site->shouldReceive('domain')->andReturn('tighten.test');
+        $site->shouldReceive('secureProxy')->with('tighten.test', true)->andReturn(false);
         $site->shouldReceive('secure')->with('tighten.test', null, 12345)->once();
         swap(RealSite::class, $site);
 
@@ -608,7 +648,11 @@ class CliTest extends BaseApplicationTestCase
         $site = Mockery::mock(RealSite::class);
         $site->shouldReceive('proxies')->andReturn(collect([
             ['site' => 'elasticsearch', 'secured' => 'X', 'url' => 'https://elasticsearch.test/', 'host' => 'http://127.0.0.1:9200'],
+            ['site' => 'my-app', 'secured' => 'X', 'url' => 'https://my-app.test/', 'host' => 'http://127.0.0.1:8100'],
         ]));
+        $site->shouldReceive('proxyProcesses')->andReturn([
+            'my-app.test' => ['command' => 'SERVER_PORT=8100 laravel dev', 'directory' => '/Users/me/Sites/my-app'],
+        ]);
 
         swap(RealSite::class, $site);
 
@@ -616,6 +660,7 @@ class CliTest extends BaseApplicationTestCase
         $tester->assertCommandIsSuccessful();
 
         $this->assertStringContainsString('elasticsearch', $tester->getDisplay());
+        $this->assertStringContainsString('SERVER_PORT=8100 laravel dev', $tester->getDisplay());
     }
 
     public function test_which_command()
@@ -916,6 +961,10 @@ class CliTest extends BaseApplicationTestCase
 
         swap(Nginx::class, $nginx);
 
+        $site = Mockery::mock(RealSite::class);
+        $site->shouldReceive('startProxyProcesses')->once();
+        swap(RealSite::class, $site);
+
         $tester->run(['command' => 'restart']);
         $tester->assertCommandIsSuccessful();
 
@@ -1026,6 +1075,10 @@ class CliTest extends BaseApplicationTestCase
 
         swap(Nginx::class, $nginx);
 
+        $site = Mockery::mock(RealSite::class);
+        $site->shouldReceive('startProxyProcesses')->once();
+        swap(RealSite::class, $site);
+
         $tester->run(['command' => 'start']);
         $tester->assertCommandIsSuccessful();
 
@@ -1091,6 +1144,10 @@ class CliTest extends BaseApplicationTestCase
 
         swap(PhpFpm::class, $phpfpm);
 
+        $site = Mockery::mock(RealSite::class);
+        $site->shouldReceive('stopProxyProcesses')->once();
+        swap(RealSite::class, $site);
+
         $tester->run(['command' => 'stop']);
         $tester->assertCommandIsSuccessful();
 
@@ -1140,6 +1197,32 @@ class CliTest extends BaseApplicationTestCase
         $tester->assertCommandIsSuccessful();
 
         $this->assertStringContainsString('dnsmasq has been stopped', $tester->getDisplay());
+    }
+
+    public function test_stop_all_command_stops_proxy_processes()
+    {
+        [$app, $tester] = $this->appAndTester();
+
+        $nginx = Mockery::mock(Nginx::class);
+        $nginx->shouldReceive('stop')->once();
+        swap(Nginx::class, $nginx);
+
+        $phpfpm = Mockery::mock(PhpFpm::class);
+        $phpfpm->shouldReceive('stopRunning')->once();
+        swap(PhpFpm::class, $phpfpm);
+
+        $dnsmasq = Mockery::mock(DnsMasq::class);
+        $dnsmasq->shouldReceive('stop')->once();
+        swap(DnsMasq::class, $dnsmasq);
+
+        $site = Mockery::mock(RealSite::class);
+        $site->shouldReceive('stopProxyProcesses')->once();
+        swap(RealSite::class, $site);
+
+        $tester->run(['command' => 'stop', 'service' => 'all']);
+        $tester->assertCommandIsSuccessful();
+
+        $this->assertStringContainsString('All Valet services have been stopped.', $tester->getDisplay());
     }
 
     public function test_stop_command_handles_bad_services()

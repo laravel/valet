@@ -663,6 +663,7 @@ class SiteTest extends TestCase
 
         $cli = Mockery::mock(CommandLine::class);
         $cli->shouldReceive('run')->with("id -u '".user()."'")->andReturn("501\n");
+        $cli->shouldReceive('run')->with("launchctl enable 'gui/501/com.laravel.valet.proxy.my-app.test'")->once();
         $cli->shouldReceive('run')->with("launchctl bootstrap gui/501 '".$plistPath."'", Mockery::type('callable'))->once();
 
         swap(Configuration::class, $config);
@@ -682,6 +683,10 @@ class SiteTest extends TestCase
         $this->assertStringContainsString('<string>/Users/me/Sites/my-app</string>', $plist);
         $this->assertStringContainsString('<string>PORT=8100 npm start &amp;&amp; echo "&lt;ready&gt;"</string>', $plist);
         $this->assertStringContainsString('<string>'.__DIR__.'/output/Log/my-app.test-process.log</string>', $plist);
+        $this->assertSame(
+            ['my-app.test' => ['command' => 'PORT=8100 npm start && echo "<ready>"', 'directory' => '/Users/me/Sites/my-app']],
+            $site->proxyProcesses()
+        );
     }
 
     public function test_add_proxy_process_removes_the_agent_when_launchd_refuses_it()
@@ -692,6 +697,7 @@ class SiteTest extends TestCase
 
         $cli = Mockery::mock(CommandLine::class);
         $cli->shouldReceive('run')->with("id -u '".user()."'")->andReturn("501\n");
+        $cli->shouldReceive('run')->with(Mockery::pattern('/^launchctl enable /'))->once();
         $cli->shouldReceive('run')
             ->with(Mockery::pattern('/^launchctl bootstrap /'), Mockery::type('callable'))
             ->once()
@@ -731,12 +737,19 @@ class SiteTest extends TestCase
 
         $site->useOutput();
 
-        $site->proxyProcessCreate('my-custom-name', 'laravel dev', '/Users/me/Sites/my-app & co');
+        mkdir($app = __DIR__.'/output/my-app & co');
+        file_put_contents($app.'/go.mod', "module app\n\nrequire go.laravel.com v0.3.0\n");
+        mkdir($phpApp = __DIR__.'/output/php-app');
+        touch($phpApp.'/artisan');
 
-        $this->assertSame('my-custom-name.test', $site->proxyProcessFor(null, '/Users/me/Sites/my-app & co'));
-        $this->assertNull($site->proxyProcessFor(null, '/Users/me/Sites/my-app'));
+        $site->proxyProcessCreate('my-custom-name', 'laravel dev', $app);
+        $site->proxyProcessCreate('vite', 'npm run dev', $phpApp);
+
+        $this->assertSame('my-custom-name.test', $site->proxyProcessFor(null, $app));
+        $this->assertNull($site->proxyProcessFor(null, __DIR__.'/output'));
+        $this->assertNull($site->proxyProcessFor(null, $phpApp));
         $this->assertSame('my-custom-name', $site->proxyProcessFor('my-custom-name', '/anywhere'));
-        $this->assertNull($site->proxyProcessFor('my-app', '/Users/me/Sites/my-app & co'));
+        $this->assertNull($site->proxyProcessFor('my-app', $app));
     }
 
     public function test_remove_proxy_stops_its_process()
@@ -765,6 +778,103 @@ class SiteTest extends TestCase
 
         $this->assertFileDoesNotExist($plistPath);
         $cli->shouldHaveReceived('run')->with("launchctl bootout gui/501 '".$plistPath."'")->once();
+    }
+
+    public function test_remove_proxy_moves_its_process_to_another_domain_of_the_proxy()
+    {
+        $config = Mockery::mock(Configuration::class);
+        $config->shouldReceive('read')
+            ->andReturn(['tld' => 'test', 'loopback' => VALET_LOOPBACK]);
+
+        $cli = Mockery::mock(CommandLine::class);
+        $cli->shouldReceive('run')->andReturn('501');
+
+        swap(Configuration::class, $config);
+        swap(CommandLine::class, $cli);
+
+        /** @var FixturesSiteFake $site */
+        $site = resolve(FixturesSiteFake::class);
+
+        $site->useOutput();
+
+        $site->proxyCreate('my-app,api.my-app,admin.my-app', 'http://127.0.0.1:8100');
+        $site->proxyProcessCreate('my-app,api.my-app,admin.my-app', 'npm start', '/Users/me/Sites/my-app');
+
+        $site->proxyDelete('my-app,api.my-app');
+
+        $this->assertSame(['admin.my-app.test'], array_keys($site->proxyProcesses()));
+
+        $site->proxyDelete('admin.my-app');
+
+        $this->assertSame([], $site->proxyProcesses());
+    }
+
+    public function test_stop_and_start_proxy_processes()
+    {
+        $config = Mockery::mock(Configuration::class);
+        $config->shouldReceive('read')
+            ->andReturn(['tld' => 'test', 'loopback' => VALET_LOOPBACK]);
+
+        $plistPath = __DIR__.'/output/LaunchAgents/com.laravel.valet.proxy.my-app.test.plist';
+
+        $cli = Mockery::mock(CommandLine::class);
+        $cli->shouldReceive('run')->andReturn('501');
+
+        swap(Configuration::class, $config);
+        swap(CommandLine::class, $cli);
+
+        /** @var FixturesSiteFake $site */
+        $site = resolve(FixturesSiteFake::class);
+
+        $site->useOutput();
+
+        $site->proxyProcessCreate('my-app', 'npm start', '/Users/me/Sites/my-app');
+
+        $site->stopProxyProcesses();
+
+        $this->assertFileExists($plistPath);
+        $cli->shouldHaveReceived('run')->with("launchctl bootout gui/501 '".$plistPath."'")->once();
+        $cli->shouldHaveReceived('run')->with("launchctl disable 'gui/501/com.laravel.valet.proxy.my-app.test'")->once();
+
+        putenv('PATH=/new/toolchain/bin:'.($path = getenv('PATH')));
+
+        try {
+            $site->startProxyProcesses();
+        } finally {
+            putenv('PATH='.$path);
+        }
+
+        $cli->shouldHaveReceived('run')->with("launchctl enable 'gui/501/com.laravel.valet.proxy.my-app.test'")->twice();
+        $cli->shouldHaveReceived('run')->with("launchctl bootstrap gui/501 '".$plistPath."'", Mockery::type('callable'))->twice();
+        $this->assertStringContainsString('<string>/new/toolchain/bin:', file_get_contents($plistPath));
+        $this->assertSame(['my-app.test' => ['command' => 'npm start', 'directory' => '/Users/me/Sites/my-app']], $site->proxyProcesses());
+    }
+
+    public function test_secure_proxy_keeps_a_proxy_a_proxy()
+    {
+        $config = Mockery::mock(Configuration::class);
+        $config->shouldReceive('read')
+            ->andReturn(['tld' => 'test', 'loopback' => VALET_LOOPBACK]);
+
+        swap(Configuration::class, $config);
+        swap(CommandLine::class, resolve(CommandLineFake::class));
+
+        /** @var FixturesSiteFake $site */
+        $site = resolve(FixturesSiteFake::class);
+
+        $site->useOutput();
+
+        $site->proxyCreate('my-app', 'http://127.0.0.1:8100');
+
+        $this->assertTrue($site->secureProxy('my-app.test', true));
+        $this->assertSame('https://my-app.test', $site->proxies()->get('my-app')['url']);
+        $this->assertSame('http://127.0.0.1:8100', $site->proxies()->get('my-app')['path']);
+
+        $this->assertTrue($site->secureProxy('my-app.test', false));
+        $this->assertSame('http://my-app.test', $site->proxies()->get('my-app')['url']);
+        $this->assertSame('http://127.0.0.1:8100', $site->proxies()->get('my-app')['path']);
+
+        $this->assertFalse($site->secureProxy('not-a-proxy.test', true));
     }
 
     public function test_uninstall_stops_every_proxy_process()
