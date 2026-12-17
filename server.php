@@ -124,7 +124,7 @@ unset(
     $valetSitePath,
     $valetDriver,
     $isPhpFile,
-    $staticFilePath,
+    $staticFilePath
 );
 
 chdir(dirname($frontControllerPath));
