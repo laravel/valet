@@ -38,6 +38,11 @@ jobs:
           tools: composer:v2
           coverage: none
 
+      # Pint that supports PHP 8.0/8.1 is un-installable because of a security advisory
+      - name: Remove Pint on PHP < 8.2
+        if: matrix.php == '8.0' || matrix.php == '8.1'
+        run: composer remove laravel/pint --dev --no-update --no-interaction
+
       - name: Install dependencies
         run: composer install --no-interaction --prefer-dist
 
