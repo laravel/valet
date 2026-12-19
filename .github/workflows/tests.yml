@@ -38,6 +38,11 @@ jobs:
           tools: composer:v2
           coverage: none
 
+      # Pint that supports PHP 8.0/8.1 is un-installable because of a security advisory
+      - name: Remove Pint on PHP < 8.2
+        if: matrix.php == '8.0' || matrix.php == '8.1'
+        run: composer remove laravel/pint --dev --no-update --no-interaction
+
       - name: Install dependencies
         run: composer install --no-interaction --prefer-dist
 
@@ -45,3 +50,31 @@ jobs:
         run: vendor/bin/phpunit
         env:
           APP_ENV: testing
+
+  # server.php and the drivers run under each site's PHP version, not Valet's,
+  # so they must keep parsing on the oldest PHP a site can be isolated to.
+  server-syntax:
+    runs-on: ubuntu-latest
+
+    name: server.php syntax (PHP 7.1)
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup PHP
+        uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # v2
+        with:
+          php-version: '7.1'
+          tools: none
+          coverage: none
+
+      - name: Lint server files
+        run: |
+          status=0
+          for file in server.php cli/includes/require-drivers.php cli/Valet/Server.php $(find cli/Valet/Drivers -name '*.php'); do
+            php -l "$file" || status=1
+          done
+          exit $status
