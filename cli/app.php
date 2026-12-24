@@ -198,8 +198,26 @@ if (is_dir(VALET_HOME_PATH)) {
     /**
      * Register a symbolic link with Valet.
      */
-    $app->command('link [name] [--secure] [--isolate]', function ($name, $secure, $isolate) {
-        $linkPath = Site::link(getcwd(), $name = $name ?: basename(getcwd()));
+    $app->command('link [name] [--secure] [--isolate] [--php]', function ($name, $secure, $isolate, $php) {
+        $name = $name ?: basename(getcwd());
+
+        if (! $php && Site::isLaravelRustOrGoApp(getcwd())) {
+            if ($isolate) {
+                warning('Laravel Rust and Go applications don\'t run on PHP, so --isolate does nothing for them.');
+            }
+
+            Site::linkLaravelRustOrGo(getcwd(), $name, $secure);
+
+            return Nginx::restart();
+        }
+
+        // A Laravel Rust or Go app linked before keeps its proxy and command otherwise, which would hide the link.
+        if ($php && $proxy = Site::proxyProcessFor(null, getcwd())) {
+            Site::proxyDelete($proxy);
+            Nginx::restart();
+        }
+
+        $linkPath = Site::link(getcwd(), $name);
 
         info('A ['.$name.'] symbolic link has been created in ['.$linkPath.'].');
 
@@ -214,9 +232,10 @@ if (is_dir(VALET_HOME_PATH)) {
                 warning('Valet could not determine which PHP version to use for this site.');
             }
         }
-    })->descriptions('Link the current working directory to Valet', [
+    })->descriptions('Link the current working directory to Valet. A Laravel Rust or Go application is served by keeping "laravel dev" running', [
         '--secure' => 'Link the site with a trusted TLS certificate.',
         '--isolate' => 'Isolate the site to the PHP version specified in the current working directory\'s .valetrc file.',
+        '--php' => 'Link a Laravel Rust or Go application as a PHP site, without running "laravel dev".',
     ]);
 
     /**
@@ -232,6 +251,12 @@ if (is_dir(VALET_HOME_PATH)) {
      * Unlink a link from the Valet links directory.
      */
     $app->command('unlink [name]', function (OutputInterface $output, $name) {
+        if ($proxy = Site::proxyProcessFor($name, getcwd())) {
+            Site::proxyDelete($proxy);
+
+            return Nginx::restart();
+        }
+
         $name = Site::unlink($name);
         info('The ['.$name.'] symbolic link has been removed.');
 
@@ -242,7 +267,7 @@ if (is_dir(VALET_HOME_PATH)) {
 
             Nginx::restart();
         }
-    })->descriptions('Remove the specified Valet link');
+    })->descriptions('Remove the specified Valet link, or stop a linked Laravel Rust or Go application');
 
     /**
      * Secure the given domain with a trusted TLS certificate.
@@ -250,7 +275,9 @@ if (is_dir(VALET_HOME_PATH)) {
     $app->command('secure [domain] [--expireIn=]', function (OutputInterface $output, $domain = null, $expireIn = 368) {
         $url = Site::domain($domain);
 
-        Site::secure($url, null, $expireIn);
+        if (! Site::secureProxy($url, true, $expireIn)) {
+            Site::secure($url, null, $expireIn);
+        }
 
         Nginx::restart();
 
@@ -275,7 +302,9 @@ if (is_dir(VALET_HOME_PATH)) {
 
         $url = Site::domain($domain);
 
-        Site::unsecure($url);
+        if (! Site::secureProxy($url, false)) {
+            Site::unsecure($url);
+        }
 
         Nginx::restart();
 
@@ -318,11 +347,17 @@ if (is_dir(VALET_HOME_PATH)) {
     /**
      * Create an Nginx proxy config for the specified domain.
      */
-    $app->command('proxy domain host [--secure]', function (OutputInterface $output, $domain, $host, $secure) {
+    $app->command('proxy domain host [--secure] [--command=]', function (OutputInterface $output, $domain, $host, $secure, $command) {
         Site::proxyCreate($domain, $host, $secure);
+
+        if ($command) {
+            Site::proxyProcessCreate($domain, $command, getcwd());
+        }
+
         Nginx::restart();
     })->descriptions('Create an Nginx proxy site for the specified host. Useful for docker, mailhog etc.', [
         '--secure' => 'Create a proxy with a trusted TLS certificate',
+        '--command' => 'Keep this command running in the current directory to serve the host, e.g. "npm start"',
     ]);
 
     /**
@@ -337,9 +372,14 @@ if (is_dir(VALET_HOME_PATH)) {
      * Display all of the sites that are proxies.
      */
     $app->command('proxies', function (OutputInterface $output) {
-        $proxies = Site::proxies();
+        $tld = Configuration::read()['tld'];
+        $processes = Site::proxyProcesses();
 
-        table(['Site', 'SSL', 'URL', 'Host'], $proxies->all());
+        $proxies = Site::proxies()->map(
+            fn (array $proxy) => $proxy + ['command' => $processes[$proxy['site'].'.'.$tld]['command'] ?? '']
+        );
+
+        table(['Site', 'SSL', 'URL', 'Host', 'Command'], $proxies->all());
     })->descriptions('Display all of the proxy sites');
 
     /**
@@ -477,6 +517,7 @@ if (is_dir(VALET_HOME_PATH)) {
                 DnsMasq::restart();
                 PhpFpm::restart();
                 Nginx::restart();
+                Site::startProxyProcesses();
 
                 return info('Valet services have been started.');
             case 'dnsmasq':
@@ -494,7 +535,7 @@ if (is_dir(VALET_HOME_PATH)) {
         }
 
         return warning(sprintf('Invalid valet service name [%s]', $service));
-    })->descriptions('Start the Valet services');
+    })->descriptions('Start the Valet services, and the commands kept running for proxies');
 
     /**
      * Restart the daemon services.
@@ -505,6 +546,7 @@ if (is_dir(VALET_HOME_PATH)) {
                 DnsMasq::restart();
                 PhpFpm::restart();
                 Nginx::restart();
+                Site::startProxyProcesses();
 
                 return info('Valet services have been restarted.');
             case 'dnsmasq':
@@ -529,7 +571,7 @@ if (is_dir(VALET_HOME_PATH)) {
         }
 
         return warning(sprintf('Invalid valet service name [%s]', $service));
-    })->descriptions('Restart the Valet services');
+    })->descriptions('Restart the Valet services, and the commands kept running for proxies');
 
     /**
      * Stop the daemon services.
@@ -539,11 +581,13 @@ if (is_dir(VALET_HOME_PATH)) {
             case '':
                 PhpFpm::stopRunning();
                 Nginx::stop();
+                Site::stopProxyProcesses();
 
                 return info('Valet core services have been stopped. To also stop dnsmasq, run: valet stop dnsmasq');
             case 'all':
                 PhpFpm::stopRunning();
                 Nginx::stop();
+                Site::stopProxyProcesses();
                 Dnsmasq::stop();
 
                 return info('All Valet services have been stopped.');
@@ -562,7 +606,7 @@ if (is_dir(VALET_HOME_PATH)) {
         }
 
         return warning(sprintf('Invalid valet service name [%s]', $service));
-    })->descriptions('Stop the core Valet services, or all services by specifying "all".');
+    })->descriptions('Stop the core Valet services and the commands kept running for proxies, or all services by specifying "all".');
 
     /**
      * Uninstall Valet entirely. Requires --force to actually remove; otherwise manual instructions are displayed.
@@ -587,6 +631,8 @@ if (is_dir(VALET_HOME_PATH)) {
             DnsMasq::uninstall();
             info('Removing loopback customization...');
             Site::uninstallLoopback();
+            info('Stopping commands kept running for proxies...');
+            Site::uninstallProxyProcesses();
             info('Removing Valet configs and customizations...');
             Configuration::uninstall();
             info('Removing PHP versions and configs...');

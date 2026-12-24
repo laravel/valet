@@ -959,7 +959,9 @@ class Site
         table(['Site', 'SSL', 'URL', 'Path'], $secured->toArray());
 
         foreach ($secured->pluck('site') as $url) {
-            $this->unsecure($url.'.'.$tld);
+            if (! $this->secureProxy($url.'.'.$tld, false)) {
+                $this->unsecure($url.'.'.$tld);
+            }
         }
 
         $remaining = $this->parked()
@@ -979,7 +981,7 @@ class Site
      * @param  string  $url  The domain name to serve
      * @param  string  $host  The URL to proxy to, eg: http://127.0.0.1:8080
      */
-    public function proxyCreate(string $url, string $host, bool $secure = false): void
+    public function proxyCreate(string $url, string $host, bool $secure = false, int $certificateExpireInDays = 396): void
     {
         if (! preg_match('~^https?://.*$~', $host)) {
             throw new \InvalidArgumentException(sprintf('"%s" is not a valid URL', $host));
@@ -1005,7 +1007,7 @@ class Site
             );
 
             if ($secure) {
-                $this->secure($proxyUrl, $siteConf);
+                $this->secure($proxyUrl, $siteConf, $certificateExpireInDays);
             } else {
                 $this->put($proxyUrl, $siteConf);
             }
@@ -1023,16 +1025,350 @@ class Site
     {
         $tld = $this->config->read()['tld'];
 
-        foreach (explode(',', $url) as $proxyUrl) {
-            if (! ends_with($proxyUrl, '.'.$tld)) {
-                $proxyUrl .= '.'.$tld;
-            }
+        $proxyUrls = collect(explode(',', $url))->map(
+            fn (string $proxyUrl) => ends_with($proxyUrl, '.'.$tld) ? $proxyUrl : $proxyUrl.'.'.$tld
+        );
+
+        foreach ($proxyUrls as $proxyUrl) {
+            $host = $this->getProxyHostForSite($proxyUrl);
+            $process = $this->proxyProcesses()[$proxyUrl] ?? null;
 
             $this->unsecure($proxyUrl);
             $this->files->unlink($this->nginxPath($proxyUrl));
+            $this->proxyProcessDelete($proxyUrl);
 
             info('Valet will no longer proxy [https://'.$proxyUrl.'].');
+
+            // Any other domain still proxied to the same host is served by that command, so it moves there.
+            $sibling = $process ? $this->proxies()->first(
+                fn (array $proxy) => $proxy['path'] === $host && ! $proxyUrls->contains($proxy['site'].'.'.$tld)
+            ) : null;
+
+            if ($sibling) {
+                info('['.$sibling['site'].'.'.$tld.'] also proxies to ['.$host.'], so Valet moves the command it kept running for ['.$proxyUrl.'] there.');
+
+                $this->proxyProcessCreate($sibling['site'], $process['command'], $process['directory']);
+            } elseif ($process) {
+                info('Valet stopped the command it kept running for ['.$proxyUrl.'].');
+            }
         }
+    }
+
+    /**
+     * Secure or unsecure the given URL as the proxy it is, so it keeps proxying. Returns false
+     * if the URL isn't a proxy created by Valet.
+     */
+    public function secureProxy(string $url, bool $secure, int $certificateExpireInDays = 396): bool
+    {
+        $siteConf = $this->getSiteConfigFileContents($url);
+
+        if (! $siteConf
+            || ! preg_match('/^# valet stub: (secure\.)?proxy\.valet\.conf/', $siteConf)
+            || ! $host = $this->getProxyHostForSite($url, $siteConf)) {
+            return false;
+        }
+
+        $this->proxyCreate($url, $host, $secure, $certificateExpireInDays);
+
+        return true;
+    }
+
+    /**
+     * Keep the given command running with a launchd agent, so the proxied server is always up.
+     *
+     * The agent starts at login and restarts the command if it exits. Each time the command starts,
+     * its log is emptied if it has reached 10 MB. It is keyed on the first domain of the proxy and runs with the
+     * PATH of the shell that created it, or that last ran "valet start" or "valet restart".
+     */
+    public function proxyProcessCreate(string $url, string $command, string $directory): void
+    {
+        $tld = $this->config->read()['tld'];
+        $proxyUrl = explode(',', $url)[0];
+
+        if (! ends_with($proxyUrl, '.'.$tld)) {
+            $proxyUrl .= '.'.$tld;
+        }
+
+        $label = 'com.laravel.valet.proxy.'.$proxyUrl;
+        $plistPath = $this->launchAgentsPath($label.'.plist');
+        $replacing = $this->files->exists($plistPath);
+
+        $this->proxyProcessDelete($proxyUrl);
+
+        $logPath = $this->valetHomePath().'/Log/'.$proxyUrl.'-process.log';
+        $domain = $this->launchdUserDomain();
+
+        $this->files->ensureDirExists($this->launchAgentsPath(), user());
+
+        $this->files->putAsUser($plistPath, str_replace(
+            ['VALET_PROXY_LABEL', 'VALET_PROXY_DIRECTORY', 'VALET_PROXY_COMMAND', 'VALET_PROXY_PATH', 'VALET_PROXY_LOG'],
+            array_map(fn (string $value) => htmlspecialchars($value, ENT_XML1 | ENT_SUBSTITUTE), [
+                $label,
+                $directory,
+                $command,
+                (string) getenv('PATH'),
+                $logPath,
+            ]),
+            $this->files->getStub('proxy.plist')
+        ));
+
+        $started = true;
+
+        // "valet stop" disables the agent, so it is enabled again before it is loaded.
+        $this->cli->run('launchctl enable '.escapeshellarg($domain.'/'.$label));
+        $this->cli->run(
+            'launchctl bootstrap '.$domain.' '.escapeshellarg($plistPath),
+            function ($exitCode, $outputMessage) use ($command, $plistPath, $replacing, &$started) {
+                $started = false;
+                $error = "Valet could not start [$command] [$exitCode: ".trim($outputMessage).'].';
+
+                // The agent is the only record of a command that already existed, so it is kept for a retry.
+                if ($replacing) {
+                    return warning($error.' Run "valet start" to try again.');
+                }
+
+                $this->files->unlink($plistPath);
+
+                warning($error);
+            }
+        );
+
+        if ($started) {
+            info('Valet will keep ['.$command.'] running in ['.$directory.'] for ['.$proxyUrl.'], with its output in ['.$logPath.'].');
+        }
+    }
+
+    /**
+     * Stop the command kept running for the given proxy URL, if there is one.
+     */
+    public function proxyProcessDelete(string $proxyUrl): void
+    {
+        $plistPath = $this->launchAgentsPath('com.laravel.valet.proxy.'.$proxyUrl.'.plist');
+
+        if (! $this->files->exists($plistPath)) {
+            return;
+        }
+
+        $domain = $this->launchdUserDomain();
+
+        $this->cli->run('launchctl bootout '.$domain.' '.escapeshellarg($plistPath));
+        // Clears the override "valet stop" leaves, which launchd keeps after the agent is gone.
+        $this->cli->run('launchctl enable '.escapeshellarg($domain.'/com.laravel.valet.proxy.'.$proxyUrl));
+        $this->files->unlink($plistPath);
+    }
+
+    /**
+     * Determine if a command is kept running for the given proxy.
+     */
+    public function hasProxyProcess(string $name): bool
+    {
+        return $this->files->exists($this->launchAgentsPath('com.laravel.valet.proxy.'.$this->domain($name).'.plist'));
+    }
+
+    /**
+     * Get the proxy whose command is kept running for the given name or, without a name, for the
+     * Laravel Rust or Go application in the given directory, also when it was linked under another name.
+     */
+    public function proxyProcessFor(?string $name, string $directory): ?string
+    {
+        if ($name) {
+            return $this->hasProxyProcess($name) ? $name : null;
+        }
+
+        if (! $this->isLaravelRustOrGoApp($directory)) {
+            return null;
+        }
+
+        return collect($this->proxyProcesses())->search(fn (array $process) => $process['directory'] === $directory) ?: null;
+    }
+
+    /**
+     * Get the commands kept running for proxies, keyed by the first domain of their proxy.
+     *
+     * @return array<string, array{command: string, directory: string}>
+     */
+    public function proxyProcesses(): array
+    {
+        if (! $this->files->isDir($this->launchAgentsPath())) {
+            return [];
+        }
+
+        $processes = [];
+
+        foreach ($this->files->scandir($this->launchAgentsPath()) as $file) {
+            if (preg_match('/^com\.laravel\.valet\.proxy\.(.+)\.plist$/', $file, $matches)) {
+                $plist = $this->files->get($this->launchAgentsPath($file));
+
+                preg_match('#<key>WorkingDirectory</key>\s*<string>([^<]*)</string>#', $plist, $directory);
+                preg_match('#<string>([^<]*)</string>\s*</array>#', $plist, $command);
+
+                $processes[$matches[1]] = [
+                    'command' => html_entity_decode($command[1] ?? '', ENT_XML1),
+                    'directory' => html_entity_decode($directory[1] ?? '', ENT_XML1),
+                ];
+            }
+        }
+
+        return $processes;
+    }
+
+    /**
+     * Determine if the given directory holds a Laravel Rust or Laravel Go application.
+     *
+     * The Laravel CLI tries Rust and Go before PHP. Valet tries PHP first: a directory with an
+     * artisan file stays a PHP site, so a Rust crate or Go module inside a PHP application
+     * doesn't change how it is served.
+     */
+    public function isLaravelRustOrGoApp(string $path): bool
+    {
+        if ($this->files->exists($path.'/artisan')) {
+            return false;
+        }
+
+        return ($this->files->exists($path.'/Cargo.toml')
+                && $this->isLaravelRustManifest($this->files->get($path.'/Cargo.toml')))
+            || ($this->files->exists($path.'/go.mod')
+                && preg_match('/^\s*(require\s+)?go\.laravel\.com\s/m', $this->files->get($path.'/go.mod')) === 1);
+    }
+
+    /**
+     * Serve the Laravel Rust or Laravel Go application in the given directory: proxy its domain to a
+     * port of its own and keep "laravel dev" running there, which rebuilds the server when code changes.
+     *
+     * A link made for the application before Valet served these would hide its proxy, so it is removed.
+     */
+    public function linkLaravelRustOrGo(string $path, string $name, bool $secure): void
+    {
+        if ($this->files->isLink($this->sitesPath($name))) {
+            $this->files->unlink($this->sitesPath($name));
+        }
+
+        $port = $this->proxyPort($name);
+        $url = ($secure ? 'https' : 'http').'://'.$this->domain($name);
+
+        $this->proxyCreate($name, 'http://127.0.0.1:'.$port, $secure);
+        $this->proxyProcessCreate($name, 'SERVER_PORT='.$port.' APP_URL='.escapeshellarg($url).' laravel dev', $path);
+    }
+
+    /**
+     * Determine if the given Cargo.toml is a Laravel Rust application's. Like the Laravel CLI, it
+     * needs a library named "app" and a laravel-rust entry in [dependencies], as a key under
+     * [dependencies], a dotted key or a [dependencies.laravel-rust] table. It reads the manifest
+     * line by line, so inline tables such as lib = { name = "app" } are not recognised.
+     */
+    private function isLaravelRustManifest(string $manifest): bool
+    {
+        $table = '';
+        $libraryIsApp = $dependsOnLaravelRust = false;
+
+        foreach (preg_split('/\R/', $manifest) as $line) {
+            if (preg_match('/^\s*\[\[?([^\[\]]+)\]\]?\s*(#.*)?$/', $line, $matches)) {
+                $key = $table = preg_replace('/[\s"\']/', '', $matches[1]);
+            } elseif (preg_match('/^\s*([\w.\-"\' ]+?)\s*=\s*(.*)$/', $line, $matches)) {
+                $key = ltrim($table.'.'.preg_replace('/[\s"\']/', '', $matches[1]), '.');
+                $libraryIsApp = $libraryIsApp || ($key === 'lib.name' && preg_match('/^["\']app["\']\s*(#.*)?$/', $matches[2]) === 1);
+            } else {
+                continue;
+            }
+
+            $dependsOnLaravelRust = $dependsOnLaravelRust
+                || $key === 'dependencies.laravel-rust'
+                || str_starts_with($key, 'dependencies.laravel-rust.');
+        }
+
+        return $libraryIsApp && $dependsOnLaravelRust;
+    }
+
+    /**
+     * Get the port the given proxy already uses, or else the first port from 8100
+     * that no other proxy uses and nothing is listening on.
+     */
+    public function proxyPort(string $name): int
+    {
+        $ports = $this->proxies()->map(fn (array $proxy) => parse_url($proxy['path'], PHP_URL_PORT));
+
+        if ($ports->get($name)) {
+            return $ports->get($name);
+        }
+
+        $port = 8100;
+
+        while ($ports->contains($port) || $this->isPortInUse($port)) {
+            $port++;
+        }
+
+        return $port;
+    }
+
+    /**
+     * Determine if something is listening on the given local port.
+     */
+    public function isPortInUse(int $port): bool
+    {
+        $connection = @fsockopen('127.0.0.1', $port, $errorCode, $errorMessage, 0.2);
+
+        if ($connection === false) {
+            return false;
+        }
+
+        fclose($connection);
+
+        return true;
+    }
+
+    /**
+     * Stop every command kept running for a proxy until "valet start" or "valet restart", also
+     * across a restart of the Mac.
+     */
+    public function stopProxyProcesses(): void
+    {
+        foreach (array_keys($this->proxyProcesses()) as $proxyUrl) {
+            $label = 'com.laravel.valet.proxy.'.$proxyUrl;
+            $domain = $this->launchdUserDomain();
+
+            $this->cli->run('launchctl bootout '.$domain.' '.escapeshellarg($this->launchAgentsPath($label.'.plist')));
+            $this->cli->run('launchctl disable '.escapeshellarg($domain.'/'.$label));
+
+            info('Valet stopped the command it kept running for ['.$proxyUrl.'].');
+        }
+    }
+
+    /**
+     * Start every command kept running for a proxy again, with the PATH of the current shell.
+     */
+    public function startProxyProcesses(): void
+    {
+        foreach ($this->proxyProcesses() as $proxyUrl => $process) {
+            $this->proxyProcessCreate($proxyUrl, $process['command'], $process['directory']);
+        }
+    }
+
+    /**
+     * Stop every command kept running for a proxy, for uninstall purpose.
+     */
+    public function uninstallProxyProcesses(): void
+    {
+        foreach (array_keys($this->proxyProcesses()) as $proxyUrl) {
+            $this->proxyProcessDelete($proxyUrl);
+        }
+    }
+
+    /**
+     * Get the launchd domain of the user's login session, which runs their launch agents.
+     */
+    public function launchdUserDomain(): string
+    {
+        return 'gui/'.trim($this->cli->run('id -u '.escapeshellarg(user())));
+    }
+
+    /**
+     * Get the path to the user's launch agents.
+     */
+    public function launchAgentsPath(?string $additionalPath = null): string
+    {
+        $path = testing() ? VALET_HOME_PATH.'/LaunchAgents' : $_SERVER['HOME'].'/Library/LaunchAgents';
+
+        return $path.($additionalPath ? '/'.$additionalPath : '');
     }
 
     /**
