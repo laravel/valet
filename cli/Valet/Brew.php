@@ -32,6 +32,7 @@ class Brew
     // Homebrew officially no longer bottles them or they're marked disabled in their formula
     // Cue: Homebrew reports "php@7.4 has been disabled because it is a versioned formula"
     const LIMITED_PHP_VERSIONS = [
+        'php@8.1',
         'php@8.0',
         'php@7.4',
         'php@7.3',
