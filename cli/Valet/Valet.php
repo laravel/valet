@@ -111,13 +111,17 @@ IF YOU WANT TO UNINSTALL VALET MANUALLY, DO THE FOLLOWING...
 Before removing Valet configuration files, we recommend that you run <comment>valet unsecure --all</comment> to clean up the certificates that Valet inserted into your Keychain.
 Alternatively you can do a search for <comment>@laravel.valet</comment> in Keychain Access and delete those certificates there manually.
 
-<info>2. Valet Configuration Files</info>
+<info>2. Proxy Commands</info>
+If you created proxies with <comment>--command</comment>, run <comment>valet unproxy [domain]</comment> for each of them before removing Valet, so their commands stop and their launch agents are removed.
+You can find them as the <comment>com.laravel.valet.proxy.*</comment> files in <comment>~/Library/LaunchAgents</comment>.
+
+<info>3. Valet Configuration Files</info>
 You may remove your user-specific Valet config files by running:  <comment>rm -rf ~/.config/valet</comment>
 
-<info>3. Remove Valet package</info>
+<info>4. Remove Valet package</info>
 You can run <comment>composer global remove laravel/valet</comment> to uninstall the Valet package.
 
-<info>4. Homebrew Services</info>
+<info>5. Homebrew Services</info>
 You may remove the core services (php, nginx, dnsmasq) by running: <comment>brew uninstall --force php nginx dnsmasq</comment>
 You can then remove selected leftover configurations for these services manually in both <comment>'.BREW_PREFIX.'/etc/</comment> and <comment>'.BREW_PREFIX.'/logs/</comment>.
 (If you have other PHP versions installed, run <info>brew list --formula | grep php</info> to see which versions you should also uninstall manually.)
@@ -126,7 +130,7 @@ You can then remove selected leftover configurations for these services manually
 
 If you have customized your Mac DNS settings in System Preferences->Network, you may need to add or remove 127.0.0.1 from the top of that list.
 
-<info>5. GENERAL TROUBLESHOOTING</info>
+<info>6. GENERAL TROUBLESHOOTING</info>
 If your reasons for considering an uninstall are more for troubleshooting purposes, consider running <comment>brew doctor</comment> and/or <comment>brew cleanup</comment> to see if any problems exist there.
 Also consider running <comment>sudo nginx -t</comment> to test your nginx configs in case there are failures/errors there preventing nginx from running.
 Most of the nginx configs used by Valet are in your <comment>~/.config/valet/Nginx</comment> directory.
